@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   mediaEvent: (_event: { type: string; positionMs?: number }) => {},
   scrobbleRestart: vi.fn(),
   lastfmRestart: vi.fn(),
+  scrobbleLoad: vi.fn(),
+  lastfmLoad: vi.fn(),
+  connectConnected: false,
   vocalEnabled: false,
   separate: vi.fn(),
   close: vi.fn(),
@@ -65,10 +68,11 @@ vi.mock("@main/services/engine", () => {
   };
 });
 vi.mock("@main/services/playerControl", () => ({
-  playerControl: { syncQueueIndex: vi.fn() },
+  playerControl: { syncQueueIndex: vi.fn(), syncSpecialMode: vi.fn() },
+  notifyControlStateChanged: vi.fn(),
 }));
 vi.mock("@main/services/connect", () => ({
-  connectClient: { isConnected: () => false, sendCommand: vi.fn() },
+  connectClient: { isConnected: () => mocks.connectConnected, sendCommand: vi.fn() },
 }));
 vi.mock("@main/utils/paths", () => ({ vocalModelDir: "model" }));
 vi.mock("@main/services/vocalBalance/assets", () => ({
@@ -107,12 +111,12 @@ vi.mock("@main/utils/config", () => ({ appName: "SPlayer", getSongCacheDir: () =
 vi.mock("@main/utils/fetchBytes", () => ({}));
 vi.mock("@main/utils/powerBlocker", () => ({}));
 vi.mock("@main/services/lastfm", () => ({
-  onTrackLoaded: vi.fn(),
+  onTrackLoaded: mocks.lastfmLoad,
   onStopped: vi.fn(),
   onRepeatOneRestart: mocks.lastfmRestart,
 }));
 vi.mock("@main/services/neteaseScrobble", () => ({
-  onTrackLoaded: vi.fn(),
+  onTrackLoaded: mocks.scrobbleLoad,
   onStopped: vi.fn(),
   onRepeatOneRestart: mocks.scrobbleRestart,
 }));
@@ -395,5 +399,43 @@ describe("交接响应的主进程竞态保护", () => {
       error: "MEDIA_URL_EXPIRED",
     });
     expect(mocks.seek).not.toHaveBeenCalled();
+  });
+
+  it("Connect 控制端连接时不触发 scrobble、Last.fm 与流媒体播放上报", async () => {
+    mocks.connectConnected = true;
+    mocks.scrobbleLoad.mockClear();
+    mocks.lastfmLoad.mockClear();
+    mocks.streamingStart.mockClear();
+    const meta = { id: "100", source: "netease", title: "Remote", artists: [], duration: 180000 };
+    try {
+      await invoke("player:load", "https://music/song.flac", {
+        meta,
+        context: { provider: "netease", originId: "456", originType: "playlist" },
+      });
+      expect(mocks.scrobbleLoad).not.toHaveBeenCalled();
+      expect(mocks.lastfmLoad).not.toHaveBeenCalled();
+      expect(mocks.streamingStart).not.toHaveBeenCalled();
+    } finally {
+      mocks.connectConnected = false;
+    }
+  });
+
+  it("被控端加载曲目时向 neteaseScrobble 透传 context 与解码 quality", async () => {
+    mocks.connectConnected = false;
+    mocks.scrobbleLoad.mockClear();
+    mocks.lastfmLoad.mockClear();
+    const meta = { id: "101", source: "netease", title: "Host", artists: [], duration: 180000 };
+    const context = { provider: "netease", originId: "789", originType: "playlist" };
+    await invoke("player:load", "https://music/song.flac", { meta, context });
+    expect(mocks.lastfmLoad).toHaveBeenCalledOnce();
+    expect(mocks.scrobbleLoad).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "101",
+        quality: expect.any(Object),
+      }),
+      context,
+      expect.any(Number),
+      expect.any(Boolean),
+    );
   });
 });

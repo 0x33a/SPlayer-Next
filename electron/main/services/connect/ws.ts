@@ -13,7 +13,8 @@ import {
   type ConnectTrackUnavailableEvent,
   type ConnectWsServerMessage,
 } from "@shared/types/connect";
-import type { RepeatMode, ShuffleMode, Track } from "@shared/types/player";
+import type { PlaybackContext, RepeatMode, ShuffleMode, Track } from "@shared/types/player";
+import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import { connectLog } from "@main/utils/logger";
 import type { ConnectAuthManager } from "./auth";
 import { remapIncomingTrack } from "./trackCodec";
@@ -34,6 +35,21 @@ export const connectTrackSchema = z.looseObject({
       musicInfo: z.looseObject({ id: z.string().min(1), name: z.string() }),
     })
     .optional(),
+});
+
+/** 播放来源上下文校验规则 */
+const playbackContextSchema = z.object({
+  provider: z.enum(["local", "streaming", "plugin", "netease", "qqmusic", "kugou"]).optional(),
+  originId: z.string().max(256),
+  originType: z.enum(["track", "playlist", "album", "artist", "radio", "page"]),
+  originName: z.string().max(256).optional(),
+});
+
+/** 私人 FM 选项校验规则 */
+const personalFmOptionsSchema = z.object({
+  mode: z.enum(["DEFAULT", "FAMILIAR", "EXPLORE", "SCENE_RCMD"]).optional(),
+  submode: z.string().max(64).optional(),
+  limit: z.number().int().min(1).max(20).optional(),
 });
 
 const authFrameSchema = z.object({
@@ -110,6 +126,7 @@ const commandFrameSchema = z.discriminatedUnion("action", [
     cmdId: z.string().min(1).max(128),
     action: z.literal("playTrack"),
     track: connectTrackSchema,
+    context: playbackContextSchema.optional(),
   }),
   z.object({
     type: z.literal("cmd"),
@@ -119,6 +136,7 @@ const commandFrameSchema = z.discriminatedUnion("action", [
     startIndex: z.number().int().min(-1).optional(),
     positionMs: z.number().finite().nonnegative().optional(),
     autoPlay: z.boolean().optional(),
+    context: playbackContextSchema.optional(),
   }),
   z.object({
     type: z.literal("cmd"),
@@ -132,6 +150,7 @@ const commandFrameSchema = z.discriminatedUnion("action", [
     action: z.literal("addToQueue"),
     tracks: z.array(connectTrackSchema).min(1).max(CONNECT_MAX_QUEUE_LENGTH),
     position: z.enum(["next", "end"]),
+    context: playbackContextSchema.optional(),
   }),
   z.object({
     type: z.literal("cmd"),
@@ -145,6 +164,32 @@ const commandFrameSchema = z.discriminatedUnion("action", [
     action: z.literal("moveQueueItem"),
     fromIndex: z.number().int().nonnegative(),
     toIndex: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("cmd"),
+    cmdId: z.string().min(1).max(128),
+    action: z.literal("playHeartMode"),
+    tracks: z.array(connectTrackSchema).max(CONNECT_MAX_QUEUE_LENGTH).optional(),
+    seedId: z.string().max(128).optional(),
+    startIndex: z.number().int().min(-1).optional(),
+    positionMs: z.number().finite().nonnegative().optional(),
+    context: playbackContextSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("cmd"),
+    cmdId: z.string().min(1).max(128),
+    action: z.literal("exitHeartMode"),
+  }),
+  z.object({
+    type: z.literal("cmd"),
+    cmdId: z.string().min(1).max(128),
+    action: z.literal("playPersonalFm"),
+    options: personalFmOptionsSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("cmd"),
+    cmdId: z.string().min(1).max(128),
+    action: z.literal("dislikeFm"),
   }),
 ]);
 
@@ -160,18 +205,29 @@ export interface ConnectPlayerAdapter {
   setVolume: (volume: number) => void;
   setRepeat: (mode: RepeatMode) => void;
   setShuffle: (mode: ShuffleMode) => void;
-  playTrack: (track: Track) => void | Promise<void>;
+  playTrack: (track: Track, context?: PlaybackContext) => void | Promise<void>;
   replaceQueue: (payload: {
     tracks: Track[];
     startIndex?: number;
     positionMs?: number;
     autoPlay?: boolean;
+    context?: PlaybackContext;
   }) => Promise<{ ok: boolean; error?: string }>;
   playAtIndex: (index: number) => void | Promise<void>;
-  addToQueue: (tracks: Track[], position: "next" | "end") => void;
+  addToQueue: (tracks: Track[], position: "next" | "end", context?: PlaybackContext) => void;
   removeFromQueue: (index: number) => void;
   moveQueueItem: (fromIndex: number, toIndex: number) => void;
   clearQueue: () => void;
+  playHeartMode: (payload: {
+    tracks?: Track[];
+    seedId?: string;
+    startIndex?: number;
+    positionMs?: number;
+    context?: PlaybackContext;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  exitHeartMode: () => void | Promise<void>;
+  playPersonalFm: (options?: PersonalFmOptions) => Promise<{ ok: boolean; error?: string }>;
+  dislikeFm: () => Promise<{ ok: boolean; error?: string }>;
 }
 
 /** WS 集线器依赖 */
@@ -336,6 +392,65 @@ export const createConnectWsHub = (
     return track;
   };
 
+  /**
+   * 过滤并映射批量入站曲目（跳过 local 与未匹配的流媒体，并同步调整起始索引）
+   * @param tracks - 控制端发送的曲目列表
+   * @param startIndex - 可选的起始播放索引
+   */
+  const filterIncomingTracks = (
+    tracks: ReadonlyArray<Record<string, unknown>>,
+    startIndex?: number,
+  ): {
+    mappedTracks: Track[];
+    safeStart?: number;
+    unavailable: ConnectTrackUnavailableEvent[];
+  } => {
+    const servers = deps.getStreamingServers();
+    const mappedTracks: Track[] = [];
+    let adjustedStartIndex = startIndex;
+    const unavailable: ConnectTrackUnavailableEvent[] = [];
+
+    for (let i = 0; i < tracks.length; i++) {
+      const item = tracks[i] as unknown as ConnectTrack;
+      if (item.source === "local") {
+        unavailable.push({ trackId: item.id, title: item.title, reason: "local" });
+        if (adjustedStartIndex !== undefined && i < adjustedStartIndex) {
+          adjustedStartIndex -= 1;
+        } else if (adjustedStartIndex === i) {
+          // 目标曲目不可跨机时顺延到下一首可用曲目
+          adjustedStartIndex = mappedTracks.length;
+        }
+        continue;
+      }
+      if (item.source === "plugin" && !item.plugin) {
+        unavailable.push({
+          trackId: item.id,
+          title: item.title,
+          reason: "platform_unavailable",
+        });
+        if (adjustedStartIndex !== undefined && i < adjustedStartIndex) {
+          adjustedStartIndex -= 1;
+        }
+        continue;
+      }
+      const { track, unmatchedReason } = remapIncomingTrack(item, servers);
+      if (unmatchedReason) {
+        unavailable.push({ trackId: item.id, title: item.title, reason: unmatchedReason });
+        if (adjustedStartIndex !== undefined && i < adjustedStartIndex) {
+          adjustedStartIndex -= 1;
+        }
+        continue;
+      }
+      mappedTracks.push(track);
+    }
+
+    const safeStart =
+      adjustedStartIndex !== undefined && mappedTracks.length > 0
+        ? Math.max(0, Math.min(adjustedStartIndex, mappedTracks.length - 1))
+        : undefined;
+    return { mappedTracks, safeStart, unavailable };
+  };
+
   /** 分发已认证控制端发送的控制指令 */
   const dispatchCommand = async (
     ws: WSContext,
@@ -396,48 +511,14 @@ export const createConnectWsHub = (
           }
           const mapped = mapTrack(msg.track);
           if (!mapped) return ack(false, "Track is unavailable on target device");
-          await deps.player.playTrack(mapped);
+          await deps.player.playTrack(mapped, msg.context);
           return ack(true);
         }
         case "replaceQueue": {
-          const servers = deps.getStreamingServers();
-          const mappedTracks: Track[] = [];
-          let adjustedStartIndex = msg.startIndex;
-          const unavailable: ConnectTrackUnavailableEvent[] = [];
-
-          for (let i = 0; i < msg.tracks.length; i++) {
-            const item = msg.tracks[i];
-            if (item.source === "local") {
-              unavailable.push({ trackId: item.id, title: item.title, reason: "local" });
-              if (adjustedStartIndex !== undefined && i < adjustedStartIndex) {
-                adjustedStartIndex -= 1;
-              } else if (adjustedStartIndex === i) {
-                // 目标曲目不可跨机时顺延到下一首可用曲目
-                adjustedStartIndex = mappedTracks.length;
-              }
-              continue;
-            }
-            if (item.source === "plugin" && !item.plugin) {
-              unavailable.push({
-                trackId: item.id,
-                title: item.title,
-                reason: "platform_unavailable",
-              });
-              if (adjustedStartIndex !== undefined && i < adjustedStartIndex) {
-                adjustedStartIndex -= 1;
-              }
-              continue;
-            }
-            const { track, unmatchedReason } = remapIncomingTrack(item as ConnectTrack, servers);
-            if (unmatchedReason) {
-              unavailable.push({ trackId: item.id, title: item.title, reason: unmatchedReason });
-              if (adjustedStartIndex !== undefined && i < adjustedStartIndex) {
-                adjustedStartIndex -= 1;
-              }
-              continue;
-            }
-            mappedTracks.push(track);
-          }
+          const { mappedTracks, safeStart, unavailable } = filterIncomingTracks(
+            msg.tracks,
+            msg.startIndex,
+          );
 
           if (mappedTracks.length === 0 && msg.tracks.length > 0) {
             for (const event of unavailable) {
@@ -446,15 +527,12 @@ export const createConnectWsHub = (
             return ack(false, "No playable tracks available on target device");
           }
 
-          const safeStart =
-            adjustedStartIndex !== undefined && mappedTracks.length > 0
-              ? Math.max(0, Math.min(adjustedStartIndex, mappedTracks.length - 1))
-              : undefined;
           const result = await deps.player.replaceQueue({
             tracks: mappedTracks,
             startIndex: safeStart,
             positionMs: msg.positionMs,
             autoPlay: msg.autoPlay,
+            ...(msg.context ? { context: msg.context } : {}),
           });
 
           if (unavailable.length > 0) {
@@ -466,6 +544,54 @@ export const createConnectWsHub = (
             acceptedCount: mappedTracks.length,
             skippedCount: unavailable.length,
           });
+        }
+        case "playHeartMode": {
+          if (msg.tracks && msg.tracks.length > 0) {
+            const { mappedTracks, safeStart, unavailable } = filterIncomingTracks(
+              msg.tracks,
+              msg.startIndex,
+            );
+            if (mappedTracks.length === 0) {
+              for (const event of unavailable) {
+                send(ws, { type: "trackUnavailable", ...event, skipped: false });
+              }
+              return ack(false, "No playable tracks available on target device");
+            }
+            const result = await deps.player.playHeartMode({
+              tracks: mappedTracks,
+              ...(msg.seedId ? { seedId: msg.seedId } : {}),
+              startIndex: safeStart,
+              positionMs: msg.positionMs,
+              ...(msg.context ? { context: msg.context } : {}),
+            });
+            if (unavailable.length > 0) {
+              for (const event of unavailable) {
+                send(ws, { type: "trackUnavailable", ...event, skipped: true });
+              }
+            }
+            return ack(result.ok, result.error, {
+              acceptedCount: mappedTracks.length,
+              skippedCount: unavailable.length,
+            });
+          }
+          const result = await deps.player.playHeartMode({
+            ...(msg.seedId ? { seedId: msg.seedId } : {}),
+            ...(msg.context ? { context: msg.context } : {}),
+          });
+          return ack(result.ok, result.error);
+        }
+        case "exitHeartMode":
+          await deps.player.exitHeartMode();
+          return ack(true);
+        case "playPersonalFm": {
+          const result = await deps.player.playPersonalFm(
+            msg.options as PersonalFmOptions | undefined,
+          );
+          return ack(result.ok, result.error);
+        }
+        case "dislikeFm": {
+          const result = await deps.player.dislikeFm();
+          return ack(result.ok, result.error);
         }
         case "playAtIndex":
           await deps.player.playAtIndex(msg.index);
@@ -487,7 +613,7 @@ export const createConnectWsHub = (
             .map(mapTrack)
             .filter((item): item is Track => item !== null);
           if (mapped.length === 0) return ack(false, "No playable tracks to add");
-          deps.player.addToQueue(mapped, msg.position);
+          deps.player.addToQueue(mapped, msg.position, msg.context);
           return ack(true, undefined, { acceptedCount: mapped.length });
         }
         case "removeFromQueue":

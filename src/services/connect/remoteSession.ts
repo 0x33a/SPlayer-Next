@@ -11,6 +11,7 @@ import type {
   ShuffleMode,
   Track,
 } from "@shared/types/player";
+import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import type { LyricData } from "@shared/types/lyrics";
 import type { LyricInput, LyricLine } from "lyric-kit";
 import * as playback from "@/services/playback";
@@ -46,6 +47,9 @@ interface LocalBackup {
   volume: number;
   repeatMode: RepeatMode;
   shuffleMode: ShuffleMode;
+  heartMode: boolean;
+  fmMode: boolean;
+  fmOptions: PersonalFmOptions;
   lyricOffsetMs: number;
 }
 
@@ -144,6 +148,9 @@ const captureLocalBackup = (): void => {
     volume: status.volume,
     repeatMode: status.repeatMode,
     shuffleMode: status.shuffleMode,
+    heartMode: status.heartMode,
+    fmMode: status.fmMode,
+    fmOptions: { ...toRaw(status.fmOptions) },
     lyricOffsetMs: status.lyricOffsetMs,
   };
 };
@@ -161,13 +168,17 @@ const restoreLocalBackup = (restorePlaying = false): void => {
   media.lyricContent = backup.lyricContent;
   media.parsedLyric = backup.parsedLyric;
   status.playIndex = backup.playIndex;
-  const nextState = restorePlaying && backup.track ? "playing" : backup.track ? "paused" : "idle";
+  // 控制端连接成功后已停止本机引擎，断开后恢复为 stopped 以便再按播放时重新加载续播
+  const nextState = restorePlaying && backup.track ? "playing" : backup.track ? "stopped" : "idle";
   status.state = nextState;
   status.position = backup.position;
   status.duration = backup.duration;
   status.volume = backup.volume;
   status.repeatMode = backup.repeatMode;
   status.shuffleMode = backup.shuffleMode;
+  status.heartMode = backup.heartMode;
+  status.fmMode = backup.fmMode;
+  status.fmOptions = backup.fmOptions;
   status.lyricOffsetMs = backup.lyricOffsetMs;
   playback.setDuration(backup.duration);
   playback.setPlaying(nextState === "playing");
@@ -240,6 +251,9 @@ export const applyRemoteStateSnapshot = (
   status.speed = snapshot.speed;
   status.repeatMode = snapshot.repeat;
   status.shuffleMode = snapshot.shuffle;
+  if (snapshot.heartMode !== undefined) status.heartMode = snapshot.heartMode;
+  if (snapshot.fmMode !== undefined) status.fmMode = snapshot.fmMode;
+  if (snapshot.fmOptions !== undefined) status.fmOptions = { ...snapshot.fmOptions };
   status.playIndex = snapshot.currentIndex;
   status.lyricOffsetMs = snapshot.lyricOffsetMs;
   status.trackLoading = snapshot.state === "loading";

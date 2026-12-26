@@ -6,6 +6,8 @@ import { toast } from "@/composables/useToast";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 import { useSettingsStore } from "@/stores/settings";
+import { useUserStore } from "@/stores/user";
+import { fetchHeartModeList } from "@/apis/recommend/netease";
 import { useFavorite } from "@/composables/useFavorite";
 import * as playback from "@/services/playback";
 import * as autoClose from "@/services/autoClose";
@@ -14,9 +16,12 @@ import * as cacheScheduler from "@/services/cacheScheduler";
 import { setDeviceVolume } from "@/services/deviceVolume";
 import * as playStats from "./stats";
 import {
+  applyReplacedQueue,
   applySavedVolumeForActiveDevice,
   confirmPlaybackProgress,
   deferTrackEnd,
+  dislikeFmTrack,
+  exitHeartMode,
   getActiveDeviceId,
   hasReachedSeekTarget,
   insertManyToQueue,
@@ -28,7 +33,9 @@ import {
   pause,
   play,
   playAtIndex,
+  playHeartMode,
   playNow,
+  playPersonalFm,
   prevTrack,
   recoverFromSourceFailure,
   refreshDevices,
@@ -202,7 +209,7 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       break;
     }
     case "playTrack":
-      await playNow(event.data.track);
+      await playNow(event.data.track, event.data.context);
       break;
     case "pause":
       await pause();
@@ -223,27 +230,124 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       setRepeatMode(event.data.mode);
       break;
     case "addToQueue":
-      insertManyToQueue(event.data.tracks, event.data.position);
+      insertManyToQueue(event.data.tracks, event.data.position, event.data.context);
       window.api.connect.notifyQueueChanged(queueEntries.value.length, status.currentIndex);
       break;
     case "replaceQueue": {
-      const { tracks, startIndex, positionMs, autoPlay, requestId } = event.data;
+      const { requestId, ...payload } = event.data;
       try {
-        setQueue(tracks);
-        const safeIndex =
-          tracks.length === 0 ? -1 : Math.max(0, Math.min(startIndex ?? 0, tracks.length - 1));
-        status.playIndex = safeIndex;
-        window.api.connect.notifyQueueChanged(tracks.length, safeIndex);
-        if (safeIndex >= 0 && autoPlay !== false) {
-          await playAtIndex(safeIndex);
-          if (positionMs && positionMs > 0) {
-            await seek(positionMs);
-          }
-        }
+        await applyReplacedQueue(payload);
         if (requestId) window.api.player.respondReplaceQueue(requestId, { ok: true });
       } catch (error) {
         if (requestId) {
           window.api.player.respondReplaceQueue(requestId, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      break;
+    }
+    case "playHeartMode": {
+      const { requestId, tracks, seedId, startIndex, positionMs, context } = event.data;
+      try {
+        let targetTracks = tracks;
+        if (!targetTracks?.length) {
+          const user = useUserStore();
+          if (!user.isLoggedIn) {
+            if (requestId) {
+              window.api.player.respondAction(requestId, {
+                ok: false,
+                error: "Target device is not logged in",
+              });
+            }
+            break;
+          }
+          const playlistId = user.likedPlaylistId;
+          const current = useMediaStore().track;
+          const likedIds = [...user.likedSongIds];
+          const resolvedSeedId =
+            seedId ??
+            (current?.source === "netease"
+              ? current.id
+              : likedIds[Math.floor(Math.random() * likedIds.length)]);
+          if (!playlistId || !resolvedSeedId) {
+            if (requestId) {
+              window.api.player.respondAction(requestId, {
+                ok: false,
+                error: "No seed track available on target device",
+              });
+            }
+            break;
+          }
+          targetTracks = await fetchHeartModeList(resolvedSeedId, playlistId);
+        }
+        const ok = await playHeartMode(targetTracks, { startIndex, positionMs, context });
+        if (requestId) {
+          window.api.player.respondAction(
+            requestId,
+            ok ? { ok: true } : { ok: false, error: "Failed to start heart mode" },
+          );
+        }
+      } catch (error) {
+        if (requestId) {
+          window.api.player.respondAction(requestId, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      break;
+    }
+    case "exitHeartMode":
+      exitHeartMode();
+      break;
+    case "playPersonalFm": {
+      const { requestId, options } = event.data;
+      try {
+        if (!useUserStore().isLoggedIn) {
+          if (requestId) {
+            window.api.player.respondAction(requestId, {
+              ok: false,
+              error: "Target device is not logged in",
+            });
+          }
+          break;
+        }
+        const ok = await playPersonalFm(options);
+        if (requestId) {
+          window.api.player.respondAction(
+            requestId,
+            ok ? { ok: true } : { ok: false, error: "Failed to start Personal FM" },
+          );
+        }
+      } catch (error) {
+        if (requestId) {
+          window.api.player.respondAction(requestId, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      break;
+    }
+    case "dislikeFm": {
+      const { requestId } = event.data;
+      try {
+        if (!status.fmMode) {
+          if (requestId) {
+            window.api.player.respondAction(requestId, {
+              ok: false,
+              error: "Not in Personal FM mode",
+            });
+          }
+          break;
+        }
+        await dislikeFmTrack();
+        if (requestId) window.api.player.respondAction(requestId, { ok: true });
+      } catch (error) {
+        if (requestId) {
+          window.api.player.respondAction(requestId, {
             ok: false,
             error: error instanceof Error ? error.message : String(error),
           });

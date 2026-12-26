@@ -22,7 +22,7 @@ import * as streamingPlayback from "@main/services/streaming/playback";
 import { invalidateStreamingSession } from "@main/services/streaming/adapters/resolve";
 import { fetchBytes } from "@main/utils/fetchBytes";
 import { getPlayer, resetPlayer, onPlayerCreated, onPlayerReset } from "@main/services/engine";
-import { playerControl } from "@main/services/playerControl";
+import { notifyControlStateChanged, playerControl } from "@main/services/playerControl";
 import { connectClient } from "@main/services/connect";
 import {
   cancelPendingReinit,
@@ -55,6 +55,7 @@ import type {
   RepeatMode,
   ShuffleMode,
   PlayerState,
+  PlayerSpecialMode,
   TransitionPreference,
   PreparedTrackResult,
 } from "@shared/types/player";
@@ -177,7 +178,7 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
       case "sourceError": {
         const terminal = event.type !== "stateChanged";
         const state = terminal ? "stopped" : ((event.state ?? "idle") as PlayerState);
-        if (event.type === "ended") {
+        if (event.type === "ended" && !connectClient.isConnected()) {
           lastfm.onEnded();
           neteaseScrobble.onEnded();
         }
@@ -200,9 +201,11 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
           setTaskbarProgress(-1);
         }
         nowPlaying.onPlayStateChange(state);
-        lastfm.onState(state === "playing");
-        neteaseScrobble.onState(state === "playing");
-        streamingPlayback.onStreamingState(state);
+        if (!connectClient.isConnected()) {
+          lastfm.onState(state === "playing");
+          neteaseScrobble.onState(state === "playing");
+          streamingPlayback.onStreamingState(state);
+        }
         const statusEvent = {
           type: "status",
           terminal,
@@ -267,9 +270,11 @@ const registerNativeEvents = (inst: InstanceType<AudioEngineModule["AudioPlayer"
         wsBroadcast(positionEvent);
         mediaService.setTimeline({ currentMs: posMs, totalMs: durMs });
         nowPlaying.onPosition(posMs, true);
-        lastfm.onPosition();
-        neteaseScrobble.onPosition(posMs);
-        streamingPlayback.onStreamingPosition(posMs);
+        if (!connectClient.isConnected()) {
+          lastfm.onPosition();
+          neteaseScrobble.onPosition(posMs);
+          streamingPlayback.onStreamingPosition(posMs);
+        }
         if (store.get("system.taskbarProgress") && durMs > 0) setTaskbarProgress(posMs / durMs);
         break;
       }
@@ -405,7 +410,14 @@ const completeTrackLoad = (
   setTraySongName(header);
   setTrayPlayState(autoPlay ? "playing" : "paused");
   if (!isRemote) setTaskbarThumbnailCover(meta.cover);
-  if (!options.preservePlayback) {
+  const quality = {
+    sampleRate: meta.originalSampleRate,
+    channels: meta.channels,
+    bitsPerSample: meta.bitsPerSample,
+    bitRate: meta.bitRate,
+    codec: meta.codec,
+  };
+  if (!options.preservePlayback && !connectClient.isConnected()) {
     lastfm.onTrackLoaded({
       title: displayTitle,
       artist: displayArtists[0]?.name ?? "",
@@ -413,7 +425,10 @@ const completeTrackLoad = (
       durationMs,
       autoPlay,
     });
-    neteaseScrobble.onTrackLoaded(authoritative, options.context, durationMs, autoPlay);
+    const scrobbleTrack = authoritative
+      ? { ...authoritative, quality: authoritative.quality ?? quality }
+      : null;
+    neteaseScrobble.onTrackLoaded(scrobbleTrack, options.context, durationMs, autoPlay);
   }
   if (coverFetchUrl) {
     void fetchBytes(coverFetchUrl).then((buf) => {
@@ -429,13 +444,6 @@ const completeTrackLoad = (
       setTaskbarThumbnailCover(buf);
     });
   }
-  const quality = {
-    sampleRate: meta.originalSampleRate,
-    channels: meta.channels,
-    bitsPerSample: meta.bitsPerSample,
-    bitRate: meta.bitRate,
-    codec: meta.codec,
-  };
   return {
     success: true as const,
     data: {
@@ -564,12 +572,14 @@ export const registerPlayerIpc = (): void => {
           meta,
           completedSeq,
         );
-        streamingPlayback.startStreamingPlayback(
-          options.meta,
-          streamingSource,
-          result.data.mediaInfo.duration,
-          state === "playing",
-        );
+        if (!connectClient.isConnected()) {
+          streamingPlayback.startStreamingPlayback(
+            options.meta,
+            streamingSource,
+            result.data.mediaInfo.duration,
+            state === "playing",
+          );
+        }
         const playback = {
           position: toDisplayPositionMs(toMs(inst.getPosition())),
           state,
@@ -739,12 +749,14 @@ export const registerPlayerIpc = (): void => {
         meta,
         seq,
       );
-      streamingPlayback.startStreamingPlayback(
-        options.meta,
-        streamingSource,
-        result.data.mediaInfo.duration,
-        state === "playing",
-      );
+      if (!connectClient.isConnected()) {
+        streamingPlayback.startStreamingPlayback(
+          options.meta,
+          streamingSource,
+          result.data.mediaInfo.duration,
+          state === "playing",
+        );
+      }
       return {
         ...result,
         data: {
@@ -1114,6 +1126,14 @@ export const registerPlayerIpc = (): void => {
       shuffle: shuffle === "on",
       repeat: repeat === "one" ? "Track" : "List",
     });
+    notifyControlStateChanged();
+  });
+
+  // 渲染进程同步特殊播放模式（心动模式、私人 FM）到主进程快照
+  ipcMain.on("player:syncSpecialMode", (event, mode: PlayerSpecialMode) => {
+    if (event.sender !== getMainWindow()?.webContents) return;
+    if (!mode || typeof mode !== "object") return;
+    playerControl.syncSpecialMode(mode);
   });
 
   // 渲染进程同步当前歌曲喜欢状态到托盘、缩略图工具栏与外部 API 快照

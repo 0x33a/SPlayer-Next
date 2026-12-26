@@ -73,6 +73,10 @@ const makePlayer = (): ConnectPlayerAdapter => ({
   removeFromQueue: vi.fn(),
   moveQueueItem: vi.fn(),
   clearQueue: vi.fn(),
+  playHeartMode: vi.fn().mockResolvedValue({ ok: true }),
+  exitHeartMode: vi.fn(),
+  playPersonalFm: vi.fn().mockResolvedValue({ ok: true }),
+  dislikeFm: vi.fn().mockResolvedValue({ ok: true }),
 });
 
 const createMockWs = () => {
@@ -406,6 +410,74 @@ describe("Connect WebSocket 会话与命令分发", () => {
     }));
     await sendCmd({ cmdId: "9", action: "replaceQueue", tracks: huge });
     expect(mock.sent.at(-1)).toMatchObject({ type: "ack", cmdId: "9", ok: false });
+
+    // 心动模式（带曲目列表，自动过滤 local 并透传 context）
+    const ctx = {
+      provider: "netease",
+      originId: "123",
+      originType: "playlist",
+      originName: "我喜欢",
+    };
+    await sendCmd({
+      cmdId: "10",
+      action: "playHeartMode",
+      tracks: [
+        { id: "local:a", source: "local", title: "Local", artists: [], duration: 1000 },
+        {
+          id: "ncm-2",
+          source: "netease",
+          title: "Heart",
+          artists: [{ name: "B" }],
+          duration: 2000,
+        },
+      ],
+      startIndex: 1,
+      context: ctx,
+    });
+    expect(player.playHeartMode).toHaveBeenCalledWith({
+      tracks: [expect.objectContaining({ id: "ncm-2", source: "netease" })],
+      startIndex: 0,
+      context: ctx,
+    });
+    expect(mock.sent.at(-1)).toMatchObject({ type: "ack", cmdId: "10", ok: true });
+
+    // 心动模式（不传 tracks，委托被控端拉取）
+    await sendCmd({ cmdId: "11", action: "playHeartMode", seedId: "seed-1" });
+    expect(player.playHeartMode).toHaveBeenCalledWith({ seedId: "seed-1" });
+    expect(mock.sent.at(-1)).toMatchObject({ type: "ack", cmdId: "11", ok: true });
+
+    // 退出心动模式、私人 FM 与不喜欢
+    await sendCmd({ cmdId: "12", action: "exitHeartMode" });
+    expect(player.exitHeartMode).toHaveBeenCalledOnce();
+    await sendCmd({
+      cmdId: "13",
+      action: "playPersonalFm",
+      options: { mode: "SCENE_RCMD", submode: "FOCUS" },
+    });
+    expect(player.playPersonalFm).toHaveBeenCalledWith({ mode: "SCENE_RCMD", submode: "FOCUS" });
+    await sendCmd({ cmdId: "14", action: "dislikeFm" });
+    expect(player.dislikeFm).toHaveBeenCalledOnce();
+
+    // playTrack 与 addToQueue 透传 context
+    await sendCmd({
+      cmdId: "15",
+      action: "playTrack",
+      track: { id: "ncm-3", source: "netease", title: "Single", artists: [], duration: 3000 },
+      context: ctx,
+    });
+    expect(player.playTrack).toHaveBeenCalledWith(expect.objectContaining({ id: "ncm-3" }), ctx);
+    await sendCmd({
+      cmdId: "16",
+      action: "addToQueue",
+      tracks: [{ id: "ncm-4", source: "netease", title: "Next", artists: [], duration: 3000 }],
+      position: "next",
+      context: ctx,
+    });
+    expect(player.addToQueue).toHaveBeenCalledWith(
+      [expect.objectContaining({ id: "ncm-4" })],
+      "next",
+      ctx,
+    );
   });
 
   it("HTTP 握手接口不回传 verifyCode，且支持携带 requestId 提交对端 6 位码配对", async () => {

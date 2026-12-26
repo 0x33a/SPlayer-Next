@@ -49,8 +49,25 @@ import { ErrorCode } from "@shared/types/errors";
 import { shouldSkipKeywordTrack } from "@/utils/preset/skipKeywords";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
+import { CONNECT_MAX_QUEUE_LENGTH, type ConnectTrack } from "@shared/types/connect";
 import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
 import { useConnectStore } from "@/stores/connect";
+
+/** 剥离响应式代理并克隆曲目，确保可安全通过 IPC 传输到 Connect */
+const toPlainTrack = (track: Track): ConnectTrack => {
+  const raw = toRaw(track);
+  return {
+    ...raw,
+    artists: (raw.artists ?? []).map((a) => ({ ...toRaw(a) })),
+    ...(raw.album ? { album: { ...toRaw(raw.album) } } : {}),
+    ...(raw.quality ? { quality: { ...toRaw(raw.quality) } } : {}),
+    ...(raw.plugin ? { plugin: toRaw(raw.plugin) } : {}),
+  };
+};
+
+/** 剥离响应式代理并克隆播放来源上下文 */
+const toPlainContext = (context?: PlaybackContext): PlaybackContext | undefined =>
+  context ? { ...toRaw(context) } : undefined;
 
 /** 加载运行时选项 */
 interface LoadRuntimeOptions {
@@ -437,7 +454,7 @@ const loadTrack = async (
   autoPlay = true,
   options: LoadRuntimeOptions & { restart?: boolean } = {},
 ): Promise<void> => {
-  if (!track) return;
+  if (!track || isRemotePlaybackActive()) return;
   // 跳过指定关键词歌曲
   const settings = useSettingsStore();
   if (
@@ -509,6 +526,7 @@ export const reloadCurrentTrack = async (
   failedProvider?: ResolvedTrackSource["provider"],
   restart = false,
 ): Promise<boolean> => {
+  if (isRemotePlaybackActive()) return false;
   const media = useMediaStore();
   const track = media.track;
   if (!track || track.source === "local") return false;
@@ -973,6 +991,29 @@ export const playFrom = async (
 ): Promise<void> => {
   if (items.length === 0) return;
   const status = useStatusStore();
+  if (isRemotePlaybackActive()) {
+    const start =
+      startIndex ?? (status.shuffleMode === "on" ? Math.floor(Math.random() * items.length) : 0);
+    const idx = Math.max(0, Math.min(start, items.length - 1));
+    // 超出协议上限时以目标索引为中心截取窗口，保证选中曲目在传输列表中
+    let sliceStart = 0;
+    let sliceEnd = items.length;
+    if (items.length > CONNECT_MAX_QUEUE_LENGTH) {
+      const half = Math.floor(CONNECT_MAX_QUEUE_LENGTH / 2);
+      sliceStart = Math.max(0, Math.min(idx - half, items.length - CONNECT_MAX_QUEUE_LENGTH));
+      sliceEnd = sliceStart + CONNECT_MAX_QUEUE_LENGTH;
+    }
+    const plainContext = toPlainContext(context);
+    const res = await window.api.connect.sendCommand({
+      action: "replaceQueue",
+      tracks: items.slice(sliceStart, sliceEnd).map(toPlainTrack),
+      startIndex: idx - sliceStart,
+      autoPlay: true,
+      ...(plainContext ? { context: plainContext } : {}),
+    });
+    if (!res.ok) toast.error(res.error || i18n.global.t("connect.commandFailed"));
+    return;
+  }
   const media = useMediaStore();
   // 退出特殊模式
   status.heartMode = false;
@@ -1060,38 +1101,82 @@ export const saveTrackTags = async (edits: TagEditRequest[]): Promise<TagWriteOu
 
 /**
  * 进入心动模式：用智能推荐列表替换队列并从头播放
- * @param tracks - NCM 智能推荐曲目
+ * 远端控制模式下将指令转发到被控端执行
+ * @param tracks - NCM 智能推荐曲目（远端委托被控端拉取时可传空数组）
+ * @param options - 可选的种子 ID、起始索引、续播进度与来源上下文
+ * @returns 是否成功进入心动模式
  */
-export const playHeartMode = async (tracks: readonly Track[]): Promise<void> => {
-  if (tracks.length === 0) return;
+export const playHeartMode = async (
+  tracks: readonly Track[],
+  options: {
+    seedId?: string;
+    startIndex?: number;
+    positionMs?: number;
+    context?: PlaybackContext;
+  } = {},
+): Promise<boolean> => {
+  if (isRemotePlaybackActive()) {
+    const plainContext = toPlainContext(options.context);
+    const res = await window.api.connect.sendCommand({
+      action: "playHeartMode",
+      ...(tracks.length > 0
+        ? { tracks: tracks.slice(0, CONNECT_MAX_QUEUE_LENGTH).map(toPlainTrack) }
+        : {}),
+      ...(options.seedId ? { seedId: options.seedId } : {}),
+      ...(options.startIndex !== undefined ? { startIndex: options.startIndex } : {}),
+      ...(options.positionMs !== undefined ? { positionMs: options.positionMs } : {}),
+      ...(plainContext ? { context: plainContext } : {}),
+    });
+    return res.ok;
+  }
+  if (tracks.length === 0) return false;
   const status = useStatusStore();
-  queue.setQueue(tracks);
-  status.playIndex = 0;
+  queue.setQueue(tracks, options.context);
+  status.playIndex =
+    options.startIndex !== undefined
+      ? Math.max(0, Math.min(options.startIndex, tracks.length - 1))
+      : 0;
   status.shuffleMode = "off";
   status.heartMode = true;
   // 心动 / FM 互斥
   status.fmMode = false;
   syncPlayMode();
-  await loadTrack(status.currentTrack, status.currentPlaybackContext);
+  await loadTrack(status.currentTrack, status.currentPlaybackContext, true, {
+    startPosition: options.positionMs && options.positionMs > 0 ? options.positionMs : undefined,
+  });
+  return true;
 };
 
 /** 退出心动模式，保留当前队列继续播放 */
 export const exitHeartMode = (): void => {
+  if (isRemotePlaybackActive()) {
+    void window.api.connect.sendCommand({ action: "exitHeartMode" });
+    return;
+  }
   useStatusStore().heartMode = false;
 };
 
 /**
  * 启动私人 FM 播放
+ * 远端控制模式下将指令转发到被控端执行
  * @param options - 可选的 FM 模式与场景选项
  * @returns 是否成功进入并开始播放
  */
 export const playPersonalFm = async (options?: PersonalFmOptions): Promise<boolean> => {
+  if (isRemotePlaybackActive()) {
+    const res = await window.api.connect.sendCommand({
+      action: "playPersonalFm",
+      ...(options ? { options: { ...options } } : {}),
+    });
+    return res.ok;
+  }
   const status = useStatusStore();
   const track = await fm.start(options);
   if (!track) return false;
   status.fmMode = true;
   // 心动 / FM 互斥
   status.heartMode = false;
+  syncPlayMode();
   await loadTrack(track);
   return true;
 };
@@ -1100,10 +1185,50 @@ export const playPersonalFm = async (options?: PersonalFmOptions): Promise<boole
  * 标记当前私人 FM 曲目为不喜欢并切到下一首
  */
 export const dislikeFmTrack = async (): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    const res = await window.api.connect.sendCommand({ action: "dislikeFm" });
+    if (!res.ok) toast.error(res.error || i18n.global.t("connect.commandFailed"));
+    return;
+  }
   if (!useStatusStore().fmMode) return;
   const playedSec = Math.max(0, Math.round(playback.getCurrentTime() / 1000));
   const next = await fm.dislikeCurrent(playedSec);
   if (next) await loadTrack(next);
+};
+
+/**
+ * 应用来自外部（如 Connect 接力或控制端 playFrom）的替换队列并按需加载目标曲目
+ * @param payload - 新队列、起始索引、续播进度、自动播放开关与来源上下文
+ */
+export const applyReplacedQueue = async (payload: {
+  tracks: Track[];
+  startIndex?: number;
+  positionMs?: number;
+  autoPlay?: boolean;
+  context?: PlaybackContext;
+}): Promise<void> => {
+  const status = useStatusStore();
+  const media = useMediaStore();
+  status.heartMode = false;
+  status.fmMode = false;
+  queue.setQueue(payload.tracks, payload.context);
+  const safeIndex =
+    payload.tracks.length === 0
+      ? -1
+      : Math.max(0, Math.min(payload.startIndex ?? 0, payload.tracks.length - 1));
+  status.playIndex = safeIndex;
+  syncPlayMode();
+  window.api.connect.notifyQueueChanged(payload.tracks.length, safeIndex);
+  if (safeIndex < 0 || payload.autoPlay === false) return;
+  const target = status.currentTrack;
+  if (target && media.track?.id === target.id && status.currentSource) {
+    if (payload.positionMs && payload.positionMs > 0) await seek(payload.positionMs);
+    if (!status.isPlaying) await play();
+    return;
+  }
+  await loadTrack(target, status.currentPlaybackContext, true, {
+    startPosition: payload.positionMs && payload.positionMs > 0 ? payload.positionMs : undefined,
+  });
 };
 
 /**
@@ -1334,12 +1459,18 @@ const onQueueEnded = async (): Promise<void> => {
  * 私人 FM 持续播放且不随机，心动模式不随机
  */
 const syncPlayMode = (): void => {
+  if (isRemotePlaybackActive()) return;
   const status = useStatusStore();
   const shuffleLocked = status.heartMode || status.fmMode;
-  window.api.player.syncPlayMode(
+  window.api.player.syncPlayMode?.(
     status.fmMode ? "list" : status.repeatMode,
     shuffleLocked ? "off" : status.shuffleMode,
   );
+  window.api.player.syncSpecialMode?.({
+    heartMode: status.heartMode,
+    fmMode: status.fmMode,
+    fmOptions: { ...toRaw(status.fmOptions) },
+  });
 };
 
 /**
@@ -1506,11 +1637,14 @@ export const insertManyToQueue = (
 ): number => {
   if (items.length === 0) return 0;
   if (isRemotePlaybackActive()) {
-    const clean = items.map((t) => ({
-      ...toRaw(t),
-      artists: t.artists.map((a) => ({ ...a })),
-    }));
-    void window.api.connect.sendCommand({ action: "addToQueue", tracks: clean, position });
+    const clean = items.map(toPlainTrack);
+    const plainContext = toPlainContext(context);
+    void window.api.connect.sendCommand({
+      action: "addToQueue",
+      tracks: clean,
+      position,
+      ...(plainContext ? { context: plainContext } : {}),
+    });
     return clean.length;
   }
   const status = useStatusStore();
@@ -1533,11 +1667,13 @@ export const insertManyToQueue = (
  */
 export const playNow = async (item: Track, context?: PlaybackContext): Promise<void> => {
   if (isRemotePlaybackActive()) {
-    const clean = {
-      ...toRaw(item),
-      artists: item.artists.map((a) => ({ ...a })),
-    };
-    const res = await window.api.connect.sendCommand({ action: "playTrack", track: clean });
+    const clean = toPlainTrack(item);
+    const plainContext = toPlainContext(context);
+    const res = await window.api.connect.sendCommand({
+      action: "playTrack",
+      track: clean,
+      ...(plainContext ? { context: plainContext } : {}),
+    });
     if (!res.ok) toast.error(res.error || i18n.global.t("connect.commandFailed"));
     return;
   }
@@ -1648,8 +1784,11 @@ export const initPlayer = async (): Promise<void> => {
     },
     { immediate: true },
   );
-  // 进入或退出心动 / 私人 FM 时生效的随机、循环模式随之变化
-  stopPlayModeSync = watch([() => status.heartMode, () => status.fmMode], () => syncPlayMode());
+  // 进入或退出心动 / 私人 FM 或切换 FM 选项时同步生效模式到主进程
+  stopPlayModeSync = watch(
+    [() => status.heartMode, () => status.fmMode, () => status.fmOptions],
+    () => syncPlayMode(),
+  );
   // 独立来源曲目恢复前等待所属插件，其余插件继续在后台启动。
   await usePluginsStore().load(
     status.currentTrack?.source === "plugin" ? status.currentTrack.plugin?.pluginId : undefined,

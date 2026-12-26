@@ -19,6 +19,7 @@ import {
   respondPairRequest,
   restartConnectServer,
   revokeTrustedDevice,
+  sendConnectCommand,
 } from "@main/services/connect";
 
 /** 注册 SPlayer Connect 相关 IPC 接口 */
@@ -61,7 +62,7 @@ export const registerConnectIpc = (): void => {
   ipcMain.handle("connect:disconnect", () => connectClient.disconnect());
   ipcMain.handle("connect:getClientState", () => connectClient.getState());
   ipcMain.handle("connect:sendCommand", (_e, command: ConnectCommandPayload) =>
-    connectClient.sendCommand(command),
+    sendConnectCommand(command),
   );
   ipcMain.handle("connect:fetchRemoteQueue", (_e, offset?: number, limit?: number) =>
     connectClient.fetchRemoteQueue(offset, limit),

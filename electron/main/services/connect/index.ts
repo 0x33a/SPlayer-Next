@@ -8,6 +8,7 @@ import { WebSocketServer } from "ws";
 import {
   CONNECT_PROTOCOL_VERSION,
   type ConnectClientState,
+  type ConnectCommandPayload,
   type ConnectConnectedController,
   type ConnectDeviceInfo,
   type ConnectDiscoveredDevice,
@@ -78,6 +79,10 @@ const getSelfInfo = (): ConnectDeviceInfo => ({
     "removeFromQueue",
     "moveQueueItem",
     "clearQueue",
+    "playHeartMode",
+    "exitHeartMode",
+    "playPersonalFm",
+    "dislikeFm",
   ],
 });
 
@@ -89,6 +94,7 @@ const resolveLocalServerUrl = (serverId: string): string | undefined =>
 const buildStateSnapshot = (): ConnectStateSnapshot => {
   const status = playerControl.getStatus();
   const light = nowPlaying.lightSnapshot();
+  const special = playerControl.getSpecialMode();
   stateSeq += 1;
   return {
     stateSeq,
@@ -106,6 +112,9 @@ const buildStateSnapshot = (): ConnectStateSnapshot => {
     liked: light.liked,
     lyricAvailable: light.lyricAvailable,
     lyricOffsetMs: light.lyricOffsetMs,
+    heartMode: special.heartMode,
+    fmMode: special.fmMode,
+    ...(special.fmOptions ? { fmOptions: special.fmOptions } : {}),
   };
 };
 
@@ -605,4 +614,32 @@ export const notifyConnectQueueChanged = (total: number, currentIndex: number): 
 export const reportTrackUnavailable = (event: ConnectTrackUnavailableEvent): void => {
   if (wsHub.getClientCount() === 0) return;
   wsHub.broadcast({ type: "trackUnavailable", ...event });
+};
+
+/**
+ * 归一化曲目载荷（附带流媒体 serverUrl、过滤本地封面路径）后发送控制指令
+ * @param command - 原始控制指令载荷
+ * @returns 被控端 ack 结果
+ */
+export const sendConnectCommand = (
+  command: ConnectCommandPayload,
+): Promise<{ ok: boolean; error?: string; data?: unknown }> => {
+  let normalized = command;
+  if (command.action === "playTrack") {
+    normalized = {
+      ...command,
+      track: stripTrackForConnect(command.track, resolveLocalServerUrl),
+    };
+  } else if (command.action === "replaceQueue" || command.action === "addToQueue") {
+    normalized = {
+      ...command,
+      tracks: command.tracks.map((track) => stripTrackForConnect(track, resolveLocalServerUrl)),
+    };
+  } else if (command.action === "playHeartMode" && command.tracks?.length) {
+    normalized = {
+      ...command,
+      tracks: command.tracks.map((track) => stripTrackForConnect(track, resolveLocalServerUrl)),
+    };
+  }
+  return connectClient.sendCommand(normalized);
 };

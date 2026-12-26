@@ -1,6 +1,7 @@
 import type { LyricLine } from "lyric-kit";
 import type { LyricData } from "./lyrics";
-import type { PlayerState, RepeatMode, ShuffleMode, Track } from "./player";
+import type { PersonalFmOptions } from "./platform/netease";
+import type { PlaybackContext, PlayerState, RepeatMode, ShuffleMode, Track } from "./player";
 
 /** Connect 协议主版本 */
 export const CONNECT_PROTOCOL_VERSION = 1;
@@ -141,6 +142,12 @@ export interface ConnectStateSnapshot {
   lyricAvailable: boolean;
   /** 当前曲目歌词偏移（毫秒） */
   lyricOffsetMs: number;
+  /** 是否处于心动模式 */
+  heartMode?: boolean;
+  /** 是否处于私人 FM 模式 */
+  fmMode?: boolean;
+  /** 私人 FM 模式选项 */
+  fmOptions?: PersonalFmOptions;
 }
 
 /** Connect 队列分页快照 */
@@ -308,7 +315,11 @@ export type ConnectCommandAction =
   | "addToQueue"
   | "removeFromQueue"
   | "moveQueueItem"
-  | "clearQueue";
+  | "clearQueue"
+  | "playHeartMode"
+  | "exitHeartMode"
+  | "playPersonalFm"
+  | "dislikeFm";
 
 /** 客户端发送到服务端的 WS 消息 */
 export type ConnectWsClientMessage =
@@ -339,18 +350,35 @@ export type ConnectCommandPayload =
   | { action: "seek"; positionMs: number }
   | { action: "setVolume"; volume: number }
   | { action: "setPlayMode"; repeat?: RepeatMode; shuffle?: ShuffleMode }
-  | { action: "playTrack"; track: ConnectTrack }
+  | { action: "playTrack"; track: ConnectTrack; context?: PlaybackContext }
   | {
       action: "replaceQueue";
       tracks: ConnectTrack[];
       startIndex?: number;
       positionMs?: number;
       autoPlay?: boolean;
+      context?: PlaybackContext;
     }
   | { action: "playAtIndex"; index: number }
-  | { action: "addToQueue"; tracks: ConnectTrack[]; position: "next" | "end" }
+  | {
+      action: "addToQueue";
+      tracks: ConnectTrack[];
+      position: "next" | "end";
+      context?: PlaybackContext;
+    }
   | { action: "removeFromQueue"; index: number }
-  | { action: "moveQueueItem"; fromIndex: number; toIndex: number };
+  | { action: "moveQueueItem"; fromIndex: number; toIndex: number }
+  | {
+      action: "playHeartMode";
+      tracks?: ConnectTrack[];
+      seedId?: string;
+      startIndex?: number;
+      positionMs?: number;
+      context?: PlaybackContext;
+    }
+  | { action: "exitHeartMode" }
+  | { action: "playPersonalFm"; options?: PersonalFmOptions }
+  | { action: "dislikeFm" };
 
 /** 客户端 WS 命令帧 */
 export type ConnectWsCommandMessage = {

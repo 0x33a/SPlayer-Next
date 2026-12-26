@@ -269,6 +269,9 @@ const api = {
     // 同步播放模式到主进程（供托盘菜单显示）
     syncPlayMode: (repeatMode: string, shuffleMode: string) =>
       ipcRenderer.send("player:syncPlayMode", repeatMode, shuffleMode),
+    // 同步特殊播放模式（心动模式、私人 FM）到主进程
+    syncSpecialMode: (mode: { heartMode: boolean; fmMode: boolean; fmOptions?: unknown }) =>
+      ipcRenderer.send("player:syncSpecialMode", mode),
     /**
      * 同步主窗口当前队列索引
      * @param index - 当前队列索引，无当前队列项时为 -1
@@ -299,6 +302,13 @@ const api = {
      */
     respondReplaceQueue: (requestId: string, result: { ok: boolean; error?: string }) =>
       ipcRenderer.send(`player:replace-queue-response:${requestId}`, result),
+    /**
+     * 回传外部异步播放控制请求的执行结果
+     * @param requestId - 请求标识
+     * @param result - 执行结果与可选错误
+     */
+    respondAction: (requestId: string, result: { ok: boolean; error?: string }) =>
+      ipcRenderer.send(`player:action-response:${requestId}`, result),
     // 订阅主进程推送的播放事件
     onEvent: (callback: (event: unknown) => void) => subscribe("player:event", callback),
   },

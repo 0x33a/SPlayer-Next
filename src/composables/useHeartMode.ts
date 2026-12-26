@@ -4,6 +4,7 @@ import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
 import { fetchHeartModeList } from "@/apis/recommend/netease";
 import { toast } from "@/composables/useToast";
+import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
 import * as player from "@/core/player";
 
 /**
@@ -27,7 +28,8 @@ export const useHeartMode = () => {
       toast.info(t("player.heartMode.already"));
       return;
     }
-    if (!user.isLoggedIn) {
+    const remote = isRemotePlaybackActive();
+    if (!user.isLoggedIn && !remote) {
       toast.warning(t("player.heartMode.needLogin"));
       return;
     }
@@ -40,6 +42,20 @@ export const useHeartMode = () => {
         ? current.id
         : likedIds[Math.floor(Math.random() * likedIds.length)]);
     if (!playlistId || !seedId) {
+      if (remote) {
+        const loading = toast.loading(t("player.heartMode.loading"), { duration: 0 });
+        try {
+          const ok = await player.playHeartMode([], { seedId: seed?.id });
+          if (ok) toast.success(t("player.heartMode.entered"));
+          else toast.warning(t("player.heartMode.failed"));
+        } catch (error) {
+          console.error("[heartMode] 远端进入失败:", error);
+          toast.warning(t("player.heartMode.failed"));
+        } finally {
+          loading.close();
+        }
+        return;
+      }
       toast.warning(t("player.heartMode.noSeed"));
       return;
     }
@@ -50,8 +66,9 @@ export const useHeartMode = () => {
         toast.warning(t("player.heartMode.failed"));
         return;
       }
-      await player.playHeartMode(tracks);
-      toast.success(t("player.heartMode.entered"));
+      const ok = await player.playHeartMode(tracks);
+      if (ok) toast.success(t("player.heartMode.entered"));
+      else toast.warning(t("player.heartMode.failed"));
     } catch (error) {
       console.error("[heartMode] 进入失败:", error);
       toast.warning(t("player.heartMode.failed"));

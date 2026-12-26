@@ -2,6 +2,7 @@ import type { PlaybackQueueSnapshot } from "./music";
 import type { LyricFormat } from "lyric-kit";
 
 import type { Platform } from "./platform";
+import type { PersonalFmOptions } from "./platform/netease";
 import type { MusicSearchCandidate } from "./plugin";
 
 /** 播放器状态 */
@@ -12,6 +13,13 @@ export type RepeatMode = "list" | "one";
 
 /** 随机模式 */
 export type ShuffleMode = "off" | "on";
+
+/** 特殊播放模式快照（心动模式、私人 FM 及选项） */
+export interface PlayerSpecialMode {
+  heartMode: boolean;
+  fmMode: boolean;
+  fmOptions?: PersonalFmOptions;
+}
 
 /** 歌曲来源：本地 / 流媒体 / 在线平台 / 插件 */
 export type TrackSource = "local" | "streaming" | "plugin" | Platform;
@@ -261,11 +269,14 @@ export type PlayerEvent =
   | { type: "stop" }
   | { type: "next" }
   | { type: "prev" }
-  | { type: "playTrack"; data: { track: Track } }
+  | { type: "playTrack"; data: { track: Track; context?: PlaybackContext } }
   | { type: "setShuffle"; data: { mode: ShuffleMode } }
   | { type: "setRepeat"; data: { mode: RepeatMode } }
   | { type: "getQueue"; data: { requestId: string; offset: number; limit: number } }
-  | { type: "addToQueue"; data: { tracks: Track[]; position: "next" | "end" } }
+  | {
+      type: "addToQueue";
+      data: { tracks: Track[]; position: "next" | "end"; context?: PlaybackContext };
+    }
   | {
       type: "replaceQueue";
       data: {
@@ -273,9 +284,24 @@ export type PlayerEvent =
         startIndex?: number;
         positionMs?: number;
         autoPlay?: boolean;
+        context?: PlaybackContext;
         requestId?: string;
       };
     }
+  | {
+      type: "playHeartMode";
+      data: {
+        tracks?: Track[];
+        seedId?: string;
+        startIndex?: number;
+        positionMs?: number;
+        context?: PlaybackContext;
+        requestId?: string;
+      };
+    }
+  | { type: "exitHeartMode" }
+  | { type: "playPersonalFm"; data: { options?: PersonalFmOptions; requestId?: string } }
+  | { type: "dislikeFm"; data: { requestId?: string } }
   | { type: "playAtIndex"; data: { index: number } }
   | { type: "removeFromQueue"; data: { index: number } }
   | { type: "moveQueueItem"; data: { fromIndex: number; toIndex: number } }
@@ -452,6 +478,8 @@ export interface PlayerApi {
   getSelectedDeviceName: () => Promise<IpcResponse<string | null>>;
   /** 渲染进程同步播放模式到托盘与系统媒体控件 */
   syncPlayMode: (repeatMode: RepeatMode, shuffleMode: ShuffleMode) => void;
+  /** 同步心动模式与私人 FM 状态到主进程 */
+  syncSpecialMode: (mode: PlayerSpecialMode) => void;
   /**
    * 同步主窗口当前队列索引
    * @param index - 当前队列索引，无当前队列项时为 -1
@@ -475,6 +503,12 @@ export interface PlayerApi {
    * @param result - 是否成功及可选错误信息
    */
   respondReplaceQueue: (requestId: string, result: { ok: boolean; error?: string }) => void;
+  /**
+   * 回传外部异步播放控制请求的执行结果
+   * @param requestId - 请求标识
+   * @param result - 是否成功及可选错误信息
+   */
+  respondAction: (requestId: string, result: { ok: boolean; error?: string }) => void;
   /** 订阅播放事件 */
   onEvent: (callback: (event: PlayerEvent) => void) => () => void;
 }

@@ -465,15 +465,22 @@ export const useConnectStore = defineStore("connect", () => {
     const localWasPlaying = !isRemotePlaybackActive() && status.isPlaying;
     const localPosition = status.position;
     const localIndex = status.currentIndex;
+    const localHeartMode = status.heartMode;
+    const localFmMode = status.fmMode;
+    const localFmOptions = { ...toRaw(status.fmOptions) };
+    const localContext = status.currentPlaybackContext
+      ? { ...toRaw(status.currentPlaybackContext) }
+      : undefined;
     const localQueue = serializeQueueForTransfer();
 
     // 在 connect 前暂存本地是否要转移播放
+    const hasTransferableLocal = localFmMode || localQueue.length > 0;
     const shouldTransfer =
       mode === "transfer"
-        ? localQueue.length > 0
+        ? hasTransferableLocal
         : mode === "control"
           ? false
-          : localWasPlaying && localQueue.length > 0;
+          : localWasPlaying && hasTransferableLocal;
 
     try {
       // 发起主动连接前先释放现有入站控制端，避免互控环路或被对端以忙状态拒绝
@@ -495,23 +502,37 @@ export const useConnectStore = defineStore("connect", () => {
       if (connected.phase !== "connected") return false;
 
       if (shouldTransfer) {
-        const res = await window.api.connect.sendCommand({
-          action: "replaceQueue",
-          tracks: localQueue,
-          startIndex: Math.max(0, localIndex),
-          positionMs: Math.max(0, Math.round(localPosition)),
-          autoPlay: localWasPlaying || !!useMediaStore().track,
-        });
+        const transferCmd: ConnectCommandPayload = localFmMode
+          ? { action: "playPersonalFm", options: localFmOptions }
+          : localHeartMode
+            ? {
+                action: "playHeartMode",
+                tracks: localQueue,
+                startIndex: Math.max(0, localIndex),
+                positionMs: Math.max(0, Math.round(localPosition)),
+                ...(localContext ? { context: localContext } : {}),
+              }
+            : {
+                action: "replaceQueue",
+                tracks: localQueue,
+                startIndex: Math.max(0, localIndex),
+                positionMs: Math.max(0, Math.round(localPosition)),
+                autoPlay: localWasPlaying || !!useMediaStore().track,
+                ...(localContext ? { context: localContext } : {}),
+              };
+        const res = await window.api.connect.sendCommand(transferCmd);
         if (!res.ok) {
           exitRemoteSession({ restorePlaying: localWasPlaying });
           await window.api.connect.disconnect();
           toast.error(res.error || i18n.global.t("connect.transferFailed"));
           return false;
         }
-        // 收到 B 端确认后才暂停 A 本机音频引擎
-        await window.api.player.pause();
+        // 收到被控端确认后停止本机引擎并结算清理本地上报轮次
+        await window.api.player.stop();
         toast.success(i18n.global.t("connect.transferSuccess", { name: device.name }));
       } else {
+        // 仅遥控模式同样停止本机引擎，防止控制端后台继续上报播放记录
+        await window.api.player.stop();
         toast.success(i18n.global.t("connect.connectedTo", { name: device.name }));
       }
       return true;

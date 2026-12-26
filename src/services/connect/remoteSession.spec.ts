@@ -1,6 +1,48 @@
 import { describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
 import type { ConnectStateSnapshot } from "@shared/types/connect";
-import { computeInterpolatedPosition, dispatchRemoteEvent } from "./remoteSession";
+
+vi.mock("@/stores/media", () => {
+  const media = {
+    track: null as unknown,
+    playbackContext: undefined,
+    activeLyric: null,
+    lyricContent: null,
+    parsedLyric: [],
+    lyricIndex: -1,
+    updateLyricIndex: vi.fn(),
+  };
+  return { useMediaStore: () => media };
+});
+vi.mock("@/stores/status", () => {
+  const status = {
+    playIndex: -1,
+    state: "idle",
+    position: 0,
+    duration: 0,
+    volume: 1,
+    speed: 1,
+    repeatMode: "list",
+    shuffleMode: "off",
+    heartMode: false,
+    fmMode: false,
+    fmOptions: { mode: "DEFAULT" },
+    lyricOffsetMs: 0,
+    trackLoading: false,
+    transitioning: false,
+  };
+  return { useStatusStore: () => status };
+});
+
+import {
+  applyRemoteStateSnapshot,
+  computeInterpolatedPosition,
+  dispatchRemoteEvent,
+  enterRemoteSession,
+  exitRemoteSession,
+} from "./remoteSession";
+import { useStatusStore } from "@/stores/status";
+import { useMediaStore } from "@/stores/media";
 
 const baseSnapshot: ConnectStateSnapshot = {
   stateSeq: 1,
@@ -61,5 +103,41 @@ describe("Connect 远端状态插值与事件分发", () => {
     expect(handlers.onTrackUnavailable).toHaveBeenCalledWith(
       expect.objectContaining({ trackId: "t2", reason: "local", skipped: true }),
     );
+  });
+
+  it("同步远端心动模式与私人 FM 状态，并在退出后恢复本地备份为 stopped", () => {
+    setActivePinia(createPinia());
+    const status = useStatusStore();
+    const media = useMediaStore();
+    status.heartMode = false;
+    status.fmMode = false;
+    status.fmOptions = { mode: "DEFAULT" };
+    status.state = "playing";
+    media.track = {
+      id: "local-1",
+      source: "netease",
+      title: "Local Track",
+      artists: [],
+      duration: 180_000,
+    };
+
+    enterRemoteSession();
+    applyRemoteStateSnapshot({
+      ...baseSnapshot,
+      heartMode: false,
+      fmMode: true,
+      fmOptions: { mode: "SCENE_RCMD", submode: "FOCUS" },
+    });
+
+    expect(status.heartMode).toBe(false);
+    expect(status.fmMode).toBe(true);
+    expect(status.fmOptions).toEqual({ mode: "SCENE_RCMD", submode: "FOCUS" });
+
+    exitRemoteSession();
+
+    expect(status.heartMode).toBe(false);
+    expect(status.fmMode).toBe(false);
+    expect(status.fmOptions).toEqual({ mode: "DEFAULT" });
+    expect(status.state).toBe("stopped");
   });
 });

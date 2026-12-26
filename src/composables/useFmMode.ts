@@ -2,6 +2,7 @@ import type { PersonalFmOptions } from "@shared/types/platform/netease";
 import { useUserStore } from "@/stores/user";
 import { useStatusStore } from "@/stores/status";
 import { toast } from "@/composables/useToast";
+import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
 import * as player from "@/core/player";
 
 /**
@@ -23,7 +24,7 @@ export const useFmMode = () => {
       toast.info(t("player.fm.already"));
       return;
     }
-    if (!user.isLoggedIn) {
+    if (!isRemotePlaybackActive() && !user.isLoggedIn) {
       toast.warning(t("player.fm.needLogin"));
       return;
     }
