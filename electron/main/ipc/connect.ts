@@ -14,6 +14,7 @@ import {
   getTrustedDevices,
   notifyConnectQueueChanged,
   refreshConnectDiscovery,
+  releaseController,
   reportTrackUnavailable,
   respondPairRequest,
   restartConnectServer,
@@ -25,11 +26,19 @@ export const registerConnectIpc = (): void => {
   ipcMain.handle("connect:getStatus", () => getConnectStatus());
   ipcMain.handle("connect:restart", () => restartConnectServer());
   ipcMain.handle("connect:getDevices", () => getDiscoveredDevices());
-  ipcMain.handle("connect:refreshDiscovery", () => refreshConnectDiscovery());
+  ipcMain.handle("connect:refreshDiscovery", (_e, force?: boolean) =>
+    refreshConnectDiscovery(Boolean(force)),
+  );
   ipcMain.handle("connect:getTrustedDevices", () => getTrustedDevices());
   ipcMain.handle("connect:revokeDevice", (_e, deviceId: string) => {
     revokeTrustedDevice(deviceId);
   });
+  ipcMain.handle(
+    "connect:releaseController",
+    (_e, deviceId: string, reason: "reverse" | "disconnect" = "disconnect") => {
+      releaseController(deviceId, reason);
+    },
+  );
   ipcMain.handle("connect:generatePairCode", () => generatePairCode());
   ipcMain.handle("connect:cancelPairCode", () => cancelPairCode());
   ipcMain.handle("connect:respondPairRequest", (_e, requestId: string, approved: boolean) => {

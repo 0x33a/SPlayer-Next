@@ -1,6 +1,7 @@
 import type {
   ConnectClientState,
   ConnectCommandPayload,
+  ConnectConnectedController,
   ConnectDiscoveredDevice,
   ConnectPairCodeInfo,
   ConnectPairConfirmResponse,
@@ -62,11 +63,13 @@ export const useConnectStore = defineStore("connect", () => {
     deviceId: "",
     deviceName: "",
     connectedClients: 0,
+    controllers: [],
     advertising: false,
     error: null,
   });
   const discoveredDevices = shallowRef<ConnectDiscoveredDevice[]>([]);
   const trustedDevices = shallowRef<ConnectTrustedDevice[]>([]);
+  const scanning = ref(false);
   const pendingPairRequest = ref<ConnectPairRequestEvent | null>(null);
   const pairCodeInfo = ref<ConnectPairCodeInfo | null>(null);
   const pairCodeOpen = ref(false);
@@ -94,6 +97,9 @@ export const useConnectStore = defineStore("connect", () => {
     () => clientState.value.phase === "connected" || clientState.value.phase === "reconnecting",
   );
   const targetDevice = computed(() => clientState.value.target);
+  const incomingControllers = computed<ConnectConnectedController[]>(
+    () => serverStatus.value.controllers ?? [],
+  );
 
   let initialized = false;
   let unsubscribers: Array<() => void> = [];
@@ -250,14 +256,80 @@ export const useConnectStore = defineStore("connect", () => {
     initialized = false;
   };
 
-  /** 主动刷新局域网设备发现 */
-  const refreshDiscovery = async (): Promise<void> => {
-    discoveredDevices.value = await window.api.connect.refreshDiscovery();
+  /**
+   * 刷新局域网设备发现
+   * @param force - true 为强制刷新并标记 scanning 状态，false 为后台静默扫描
+   */
+  const refreshDiscovery = async (force = false): Promise<void> => {
+    if (force) {
+      if (scanning.value) return;
+      scanning.value = true;
+    }
+    try {
+      discoveredDevices.value = await window.api.connect.refreshDiscovery(force);
+    } finally {
+      if (force) scanning.value = false;
+    }
   };
 
   /** 吊销已信任设备 */
   const revokeDevice = async (deviceId: string): Promise<void> => {
     await window.api.connect.revokeDevice(deviceId);
+  };
+
+  /** 优雅断开正在控制本机的远端控制端 */
+  const releaseController = async (
+    deviceId: string,
+    reason: "reverse" | "disconnect" = "disconnect",
+  ): Promise<void> => {
+    await window.api.connect.releaseController(deviceId, reason);
+  };
+
+  /**
+   * 反转连接：从「被对方控制」切换为「本机控制对方」并按需接力当前播放
+   * @param controller - 当前控制本机的远端设备信息
+   * @returns 是否已发起或完成反转连接
+   */
+  const reverseConnect = async (controller: ConnectConnectedController): Promise<boolean> => {
+    const matched = discoveredDevices.value.find((item) => item.id === controller.id);
+    const host = matched?.host ?? controller.host;
+    const port = matched?.port ?? controller.port;
+    if (!host || !port) {
+      toast.warning(i18n.global.t("connect.reverseUnavailable", { name: controller.name }));
+      return false;
+    }
+
+    const device: ConnectDiscoveredDevice = matched ?? {
+      id: controller.id,
+      name: controller.name,
+      type: controller.type,
+      host,
+      port,
+      protocolVersion: 1,
+      authRequired: true,
+      lastSeenAt: Date.now(),
+      paired: false,
+      online: true,
+    };
+
+    const status = useStatusStore();
+    const nextMode: ConnectActionMode =
+      status.isPlaying || queueEntries.value.length > 0 ? "transfer" : "control";
+
+    const performReverse = async (): Promise<boolean> => {
+      await window.api.connect.releaseController(controller.id, "reverse");
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 150));
+      return connectToDevice(device, nextMode);
+    };
+
+    if (!device.paired) {
+      await startPairingWithDevice(device, () => {
+        void performReverse();
+      });
+      return true;
+    }
+
+    return performReverse();
   };
 
   /** 路径 B：生成 6 位配对码与二维码 */
@@ -481,6 +553,7 @@ export const useConnectStore = defineStore("connect", () => {
     serverStatus,
     discoveredDevices,
     trustedDevices,
+    scanning,
     pendingPairRequest,
     pairCodeInfo,
     pairCodeOpen,
@@ -497,11 +570,14 @@ export const useConnectStore = defineStore("connect", () => {
     isConnected,
     isRemote,
     targetDevice,
+    incomingControllers,
     init,
     dispose,
     refreshDiscovery,
     enableService,
     revokeDevice,
+    releaseController,
+    reverseConnect,
     generatePairCode,
     cancelPairCode,
     respondPairRequest,

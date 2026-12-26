@@ -1,9 +1,13 @@
+import { execFile } from "node:child_process";
 import dgram from "node:dgram";
+import fs from "node:fs";
 import os from "node:os";
 import {
   CONNECT_MDNS_SERVICE_TYPE,
   CONNECT_PROTOCOL_VERSION,
+  CONNECT_UDP_BROADCAST_PORT,
   type ConnectDeviceInfo,
+  type ConnectDeviceType,
   type ConnectDiscoveredDevice,
 } from "@shared/types/connect";
 import { connectLog } from "@main/utils/logger";
@@ -22,6 +26,57 @@ const MAX_DISCOVERED_DEVICES = 64;
 const PRUNE_INTERVAL_MS = 60_000;
 const BROWSE_INTERVAL_MS = 30_000;
 const ANNOUNCE_INTERVAL_MS = 60_000;
+const MAX_ARP_HOSTS = 64;
+
+/** 物理局域网 IPv4 接口及其子网定向广播地址 */
+export interface LanInterfaceInfo {
+  /** 本机接口 IPv4 地址 */
+  address: string;
+  /** 子网掩码 */
+  netmask: string;
+  /** 子网定向广播地址（如 192.168.2.255） */
+  broadcast: string;
+}
+
+/** 将点分十进制 IPv4 转为 32 位无符号整数，非法返回 null */
+const ipv4ToInt = (ip: string): number | null => {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    value = ((value << 8) | n) >>> 0;
+  }
+  return value;
+};
+
+/** 将 32 位无符号整数还原为点分十进制 IPv4 */
+const intToIpv4 = (value: number): string =>
+  [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff].join(".");
+
+/** 计算 IPv4 子网定向广播地址 */
+const computeBroadcast = (address: string, netmask: string): string => {
+  const addrInt = ipv4ToInt(address);
+  const maskInt = ipv4ToInt(netmask);
+  if (addrInt === null || maskInt === null) return "255.255.255.255";
+  return intToIpv4((addrInt | (~maskInt >>> 0)) >>> 0);
+};
+
+/** UDP 14561 子网广播信标载荷 */
+interface UdpBeaconPacket {
+  v: number;
+  kind: "query" | "announce" | "bye";
+  device?: {
+    id: string;
+    name: string;
+    type: ConnectDeviceType;
+    port: number;
+    protocolVersion: number;
+    authRequired: boolean;
+  };
+}
 
 /** 常见虚拟、隧道、桥接与代理网卡名模式 */
 const VIRTUAL_INTERFACE_PATTERN =
@@ -58,13 +113,108 @@ const getIpv4Priority = (address: string): number => {
 };
 
 /**
- * 对局域网 IPv4 候选去重并按常见网段优先级排序
- * @param addresses - 原始 IPv4 候选列表
- * @returns 去重排序后的地址列表
+ * 枚举可用于 Connect 广播与发现的局域网 IPv4 接口（含子网广播地址）
+ * 优先返回物理网卡，仅当无物理网卡时回退到非保留段虚拟网卡
+ * @param interfaces - 网卡信息表，默认读取 os.networkInterfaces()
+ * @returns 按网段优先级排序的去重接口列表
  */
-const sortUniqueAddresses = (addresses: string[]): string[] => {
-  const unique = Array.from(new Set(addresses));
-  return unique.sort((a, b) => getIpv4Priority(a) - getIpv4Priority(b));
+export const listLanInterfaces = (
+  interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): LanInterfaceInfo[] => {
+  const physical: LanInterfaceInfo[] = [];
+  const virtual: LanInterfaceInfo[] = [];
+
+  for (const [name, list] of Object.entries(interfaces)) {
+    const isVirtual = isVirtualInterfaceName(name);
+    for (const item of list ?? []) {
+      if (item.family !== "IPv4" || item.internal || isExcludedIpv4(item.address)) continue;
+      const entry: LanInterfaceInfo = {
+        address: item.address,
+        netmask: item.netmask,
+        broadcast: computeBroadcast(item.address, item.netmask),
+      };
+      if (isVirtual) virtual.push(entry);
+      else physical.push(entry);
+    }
+  }
+
+  const chosen = physical.length > 0 ? physical : virtual;
+  const seen = new Set<string>();
+  const unique: LanInterfaceInfo[] = [];
+  for (const entry of chosen) {
+    if (seen.has(entry.address)) continue;
+    seen.add(entry.address);
+    unique.push(entry);
+  }
+  return unique.sort((a, b) => getIpv4Priority(a.address) - getIpv4Priority(b.address));
+};
+
+/**
+ * 从 arp -a 或 /proc/net/arp 输出提取与本机同子网的单播 IPv4 邻居
+ * @param output - 系统 ARP 表文本
+ * @param localSubnets - 本机物理局域网接口列表
+ * @returns 去重后的同子网邻居 IPv4 列表（最多 64 个）
+ */
+export const parseArpNeighbors = (
+  output: string,
+  localSubnets: Array<{ address: string; netmask: string }>,
+): string[] => {
+  const matches = output.match(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g) ?? [];
+  const selfSet = new Set(localSubnets.map((s) => s.address));
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  for (const ip of matches) {
+    if (selfSet.has(ip) || seen.has(ip) || isExcludedIpv4(ip) || ip.startsWith("127.")) continue;
+    const ipInt = ipv4ToInt(ip);
+    if (ipInt === null) continue;
+    // 排除组播（224.0.0.0/4）和全网广播
+    const firstOctet = (ipInt >>> 24) & 0xff;
+    if (firstOctet >= 224 || firstOctet === 0) continue;
+
+    const inSameSubnet = localSubnets.some((subnet) => {
+      const addrInt = ipv4ToInt(subnet.address);
+      const maskInt = ipv4ToInt(subnet.netmask);
+      if (addrInt === null || maskInt === null) return false;
+      const network = (addrInt & maskInt) >>> 0;
+      const broadcast = (network | (~maskInt >>> 0)) >>> 0;
+      return (ipInt & maskInt) >>> 0 === network && ipInt !== network && ipInt !== broadcast;
+    });
+    if (!inSameSubnet) continue;
+
+    seen.add(ip);
+    result.push(ip);
+    if (result.length >= MAX_ARP_HOSTS) break;
+  }
+  return result;
+};
+
+/**
+ * 读取系统 ARP 缓存中与本机同子网的局域网邻居 IPv4 列表
+ * @returns 邻居 IPv4 列表（失败时返回空数组）
+ */
+export const listSameSubnetArpHosts = (): Promise<string[]> => {
+  const subnets = listLanInterfaces();
+  if (subnets.length === 0) return Promise.resolve([]);
+
+  if (process.platform === "linux") {
+    try {
+      const content = fs.readFileSync("/proc/net/arp", "utf-8");
+      return Promise.resolve(parseArpNeighbors(content, subnets));
+    } catch {
+      return Promise.resolve([]);
+    }
+  }
+
+  return new Promise((resolve) => {
+    execFile("arp", ["-a"], { timeout: 2000, windowsHide: true }, (error, stdout) => {
+      if (error || !stdout) {
+        resolve([]);
+        return;
+      }
+      resolve(parseArpNeighbors(stdout, subnets));
+    });
+  });
 };
 
 /**
@@ -75,21 +225,7 @@ const sortUniqueAddresses = (addresses: string[]): string[] => {
  */
 export const listLanAddresses = (
   interfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
-): string[] => {
-  const physical: string[] = [];
-  const virtual: string[] = [];
-
-  for (const [name, list] of Object.entries(interfaces)) {
-    const isVirtual = isVirtualInterfaceName(name);
-    for (const item of list ?? []) {
-      if (item.family !== "IPv4" || item.internal || isExcludedIpv4(item.address)) continue;
-      if (isVirtual) virtual.push(item.address);
-      else physical.push(item.address);
-    }
-  }
-
-  return sortUniqueAddresses(physical.length > 0 ? physical : virtual);
-};
+): string[] => listLanInterfaces(interfaces).map((item) => item.address);
 
 /**
  * 获取优先展示与广播的局域网 IPv4 地址
@@ -360,6 +496,7 @@ export const createConnectDiscovery = (options: {
   onDevicesChanged: (devices: ConnectDiscoveredDevice[]) => void;
 }) => {
   let socket: dgram.Socket | null = null;
+  let broadcastSocket: dgram.Socket | null = null;
   let advertising = false;
   let pruneTimer: NodeJS.Timeout | null = null;
   let browseTimer: NodeJS.Timeout | null = null;
@@ -389,19 +526,63 @@ export const createConnectDiscovery = (options: {
     }
   };
 
-  /** 按物理局域网网卡分别广播本机服务记录与对应 IPv4 */
-  const announce = (ttl = DEFAULT_TTL_SEC): void => {
-    const info = options.getSelfInfo();
-    if (!info) return;
-    const hosts = listLanAddresses();
-    for (const host of hosts) {
-      sendMulticast(encodeMdnsResponse(info, host, ttl), host);
+  /** 通过 UDP 14561 子网广播信标发送 JSON 载荷 */
+  const sendUdpBeacon = (payload: UdpBeaconPacket, targetBroadcast?: string): void => {
+    if (!broadcastSocket) return;
+    const raw = Buffer.from(JSON.stringify(payload), "utf8");
+    const targets = targetBroadcast
+      ? [targetBroadcast]
+      : Array.from(new Set(listLanInterfaces().map((item) => item.broadcast)));
+    if (targets.length === 0) targets.push("255.255.255.255");
+    for (const addr of targets) {
+      try {
+        broadcastSocket.send(raw, 0, raw.length, CONNECT_UDP_BROADCAST_PORT, addr);
+      } catch {}
     }
   };
 
-  /** 发送主动浏览查询 */
+  /** 按物理局域网网卡分别广播本机服务记录与对应 IPv4（mDNS + UDP 广播双发） */
+  const announce = (ttl = DEFAULT_TTL_SEC): void => {
+    const info = options.getSelfInfo();
+    if (!info) return;
+    const ifaces = listLanInterfaces();
+    for (const iface of ifaces) {
+      sendMulticast(encodeMdnsResponse(info, iface.address, ttl), iface.address);
+      sendUdpBeacon(
+        ttl === 0
+          ? {
+              v: CONNECT_PROTOCOL_VERSION,
+              kind: "bye",
+              device: {
+                id: info.id,
+                name: info.name,
+                type: info.type,
+                port: info.port,
+                protocolVersion: info.protocolVersion,
+                authRequired: info.authRequired,
+              },
+            }
+          : {
+              v: CONNECT_PROTOCOL_VERSION,
+              kind: "announce",
+              device: {
+                id: info.id,
+                name: info.name,
+                type: info.type,
+                port: info.port,
+                protocolVersion: info.protocolVersion,
+                authRequired: info.authRequired,
+              },
+            },
+        iface.broadcast,
+      );
+    }
+  };
+
+  /** 发送主动浏览查询（mDNS + UDP 广播双发） */
   const browse = (): void => {
     sendMulticast(encodeMdnsQuery());
+    sendUdpBeacon({ v: CONNECT_PROTOCOL_VERSION, kind: "query" });
   };
 
   /** 清理过期设备 */
@@ -417,9 +598,77 @@ export const createConnectDiscovery = (options: {
     if (changed) emitDevices();
   };
 
-  /** 启动 mDNS Socket，可同时浏览与按需广播 */
+  /** 启动无冲突的 UDP 14561 子网广播信标套接字 */
+  const startBroadcastSocket = (): void => {
+    if (broadcastSocket) return;
+    const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
+    sock.on("error", (error) => {
+      connectLog.warn("UDP 广播发现套接字异常:", error.message);
+      try {
+        sock.close();
+      } catch {}
+      if (broadcastSocket === sock) broadcastSocket = null;
+    });
+    sock.on("message", (msg, rinfo) => {
+      let packet: UdpBeaconPacket;
+      try {
+        packet = JSON.parse(msg.toString("utf8")) as UdpBeaconPacket;
+      } catch {
+        return;
+      }
+      if (!packet || packet.v !== CONNECT_PROTOCOL_VERSION) return;
+      if (packet.kind === "query") {
+        if (advertising) announce();
+        return;
+      }
+      const d = packet.device;
+      if (!d || typeof d.id !== "string" || !d.id) return;
+      const selfId = options.getSelfInfo()?.id;
+      if (d.id === selfId) return;
+      if (packet.kind === "bye") {
+        if (devices.delete(d.id)) emitDevices();
+        return;
+      }
+      if (
+        packet.kind === "announce" &&
+        Number.isInteger(d.port) &&
+        d.port >= 1 &&
+        d.port <= 65535
+      ) {
+        if (!devices.has(d.id) && devices.size >= MAX_DISCOVERED_DEVICES) {
+          const oldest = devices.keys().next().value;
+          if (oldest) devices.delete(oldest);
+        }
+        devices.set(d.id, {
+          id: d.id,
+          name: d.name || d.id,
+          type: d.type === "mobile" || d.type === "web" ? d.type : "desktop",
+          host: rinfo.address,
+          port: d.port,
+          protocolVersion: d.protocolVersion || CONNECT_PROTOCOL_VERSION,
+          authRequired: d.authRequired !== false,
+          lastSeenAt: Date.now(),
+          online: true,
+        });
+        emitDevices();
+      }
+    });
+    sock.bind(CONNECT_UDP_BROADCAST_PORT, () => {
+      try {
+        sock.setBroadcast(true);
+      } catch (error) {
+        connectLog.warn("开启 UDP 子网广播失败:", error);
+      }
+      broadcastSocket = sock;
+      if (advertising) announce();
+      browse();
+    });
+  };
+
+  /** 启动 mDNS 与 UDP 广播双通道发现，可同时浏览与按需广播 */
   const start = async (shouldAdvertise: boolean): Promise<boolean> => {
     advertising = shouldAdvertise;
+    startBroadcastSocket();
     if (socket) {
       if (advertising) announce();
       browse();
@@ -551,10 +800,45 @@ export const createConnectDiscovery = (options: {
       } catch {}
       socket = null;
     }
+    if (broadcastSocket) {
+      try {
+        broadcastSocket.close();
+      } catch {}
+      broadcastSocket = null;
+    }
     if (devices.size > 0) {
       devices.clear();
       emitDevices();
     }
+  };
+
+  /**
+   * 并入一条外部探测到的设备（如 HTTP /info 兜底探测结果）
+   * @param device - 在线设备信息
+   */
+  const upsertDevice = (device: ConnectDiscoveredDevice): void => {
+    const selfId = options.getSelfInfo()?.id;
+    if (device.id === selfId) return;
+    if (!devices.has(device.id) && devices.size >= MAX_DISCOVERED_DEVICES) {
+      const oldest = devices.keys().next().value;
+      if (oldest) devices.delete(oldest);
+    }
+    devices.set(device.id, device);
+    emitDevices();
+  };
+
+  /**
+   * 清空陈旧缓存并保留指定在线设备（用于强制刷新）
+   * @param preserveIds - 需要保留的设备 ID 集合（如当前已连接设备）
+   */
+  const resetDevices = (preserveIds?: ReadonlySet<string>): void => {
+    let changed = false;
+    for (const id of Array.from(devices.keys())) {
+      if (preserveIds?.has(id)) continue;
+      devices.delete(id);
+      changed = true;
+    }
+    if (changed) emitDevices();
   };
 
   return {
@@ -562,6 +846,8 @@ export const createConnectDiscovery = (options: {
     stop,
     browse,
     setAdvertising,
+    upsertDevice,
+    resetDevices,
     announce: () => announce(DEFAULT_TTL_SEC),
     getDevices: (): ConnectDiscoveredDevice[] => Array.from(devices.values()),
     isAdvertising: (): boolean => advertising && socket !== null,

@@ -4,7 +4,9 @@ import {
   CONNECT_MAX_QUEUE_LENGTH,
   CONNECT_WS_AUTH_TIMEOUT_MS,
   CONNECT_WS_CLOSE_UNAUTHORIZED,
+  type ConnectConnectedController,
   type ConnectDeviceInfo,
+  type ConnectDeviceType,
   type ConnectStateSnapshot,
   type ConnectTrack,
   type ConnectTrackUnavailableEvent,
@@ -39,6 +41,7 @@ const authFrameSchema = z.object({
   clientId: z.string().min(1).max(128),
   clientName: z.string().min(1).max(128),
   clientType: z.enum(["desktop", "web", "mobile"]),
+  clientPort: z.number().int().min(1).max(65535).optional(),
 });
 
 const pingFrameSchema = z.object({
@@ -183,6 +186,11 @@ export interface ConnectWsHubDeps {
 interface AuthenticatedClient {
   ws: WSContext;
   deviceId: string;
+  name: string;
+  type: ConnectDeviceType;
+  host?: string;
+  port?: number;
+  connectedAt: number;
 }
 
 /** 创建 Connect WebSocket 会话集线器（与会话/传输层解耦，便于扩展多设备） */
@@ -236,6 +244,38 @@ export const createConnectWsHub = (
 
   /** 返回在线已认证控制端数量 */
   const getClientCount = (): number => authenticated.size;
+
+  /** 返回当前在线已认证控制端信息列表（按 deviceId 去重） */
+  const getConnectedControllers = (): ConnectConnectedController[] => {
+    const map = new Map<string, ConnectConnectedController>();
+    for (const client of authenticated.values()) {
+      map.set(client.deviceId, {
+        id: client.deviceId,
+        name: client.name,
+        type: client.type,
+        ...(client.host ? { host: client.host } : {}),
+        ...(client.port ? { port: client.port } : {}),
+        connectedAt: client.connectedAt,
+      });
+    }
+    return Array.from(map.values());
+  };
+
+  /**
+   * 优雅释放指定控制端会话（如反转连接或主动断开），不触发吊销
+   * @param deviceId - 目标控制端设备 ID
+   * @param reason - 释放原因
+   */
+  const releaseDevice = (deviceId: string, reason: "reverse" | "disconnect"): void => {
+    for (const [ws, client] of Array.from(authenticated.entries())) {
+      if (client.deviceId !== deviceId) continue;
+      send(ws, { type: "sessionReleased", reason });
+      cleanup(ws);
+      try {
+        ws.close(1000, reason === "reverse" ? "session reversed" : "released by host");
+      } catch {}
+    }
+  };
 
   /**
    * 立即踢下线指定已吊销设备的全部活跃 WS 连接
@@ -459,8 +499,11 @@ export const createConnectWsHub = (
     }
   };
 
-  /** 生成 Hono upgradeWebSocket 所需的事件处理器 */
-  const createHandlers = () => ({
+  /**
+   * 生成 Hono upgradeWebSocket 所需的事件处理器
+   * @param remoteHost - 从底层 Socket 提取的控制端 IPv4 地址
+   */
+  const createHandlers = (remoteHost?: string) => ({
     onOpen(_evt: Event, ws: WSContext) {
       const timer = setTimeout(() => {
         if (authenticated.has(ws)) return;
@@ -512,7 +555,15 @@ export const createConnectWsHub = (
           clearTimeout(timer);
           pendingTimers.delete(ws);
         }
-        authenticated.set(ws, { ws, deviceId: trusted.id });
+        authenticated.set(ws, {
+          ws,
+          deviceId: trusted.id,
+          name: authResult.data.clientName || trusted.name,
+          type: authResult.data.clientType || trusted.type,
+          ...(remoteHost ? { host: remoteHost } : {}),
+          ...(authResult.data.clientPort ? { port: authResult.data.clientPort } : {}),
+          connectedAt: Date.now(),
+        });
         deps.onClientsChanged?.();
         send(ws, {
           type: "authOk",
@@ -565,8 +616,10 @@ export const createConnectWsHub = (
     createHandlers,
     broadcast,
     kickDevice,
+    releaseDevice,
     closeAll,
     getOnlineClientIds,
+    getConnectedControllers,
     getClientCount,
   };
 };

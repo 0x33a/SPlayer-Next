@@ -246,6 +246,43 @@ describe("Connect WebSocket 会话与命令分发", () => {
     expect(hub.getClientCount()).toBe(0);
   });
 
+  it("记录在线控制端信息并支持优雅释放（反转连接）", async () => {
+    const { hub, issueToken } = setup();
+    const token = issueToken("client-rev");
+    const handlers = hub.createHandlers("192.168.2.107");
+    const mock = createMockWs();
+
+    handlers.onOpen(new Event("open"), mock.ws);
+    await handlers.onMessage(
+      {
+        data: JSON.stringify({
+          type: "auth",
+          token,
+          clientId: "client-rev",
+          clientName: "M2Pro",
+          clientType: "desktop",
+          clientPort: 14560,
+        }),
+      } as MessageEvent,
+      mock.ws,
+    );
+
+    expect(hub.getConnectedControllers()).toEqual([
+      expect.objectContaining({
+        id: "client-rev",
+        name: "M2Pro",
+        type: "desktop",
+        host: "192.168.2.107",
+        port: 14560,
+      }),
+    ]);
+
+    hub.releaseDevice("client-rev", "reverse");
+    expect(mock.sent.at(-1)).toEqual({ type: "sessionReleased", reason: "reverse" });
+    expect(mock.getClosed()).toEqual({ code: 1000, reason: "session reversed" });
+    expect(hub.getConnectedControllers()).toEqual([]);
+  });
+
   it("分发播放与队列指令并返回 ack，replaceQueue 过滤 local 并遵守 2000 首上限", async () => {
     const { hub, player, issueToken } = setup();
     const token = issueToken("client-2");

@@ -8,6 +8,9 @@ export const CONNECT_PROTOCOL_VERSION = 1;
 /** Connect mDNS 服务类型 */
 export const CONNECT_MDNS_SERVICE_TYPE = "_splayer-connect._tcp.local.";
 
+/** Connect 子网 UDP 广播信标端口（避开系统 5353 mDNS 争用） */
+export const CONNECT_UDP_BROADCAST_PORT = 14561;
+
 /** 单次替换队列最大曲目数量 */
 export const CONNECT_MAX_QUEUE_LENGTH = 2000;
 
@@ -66,6 +69,8 @@ export interface ConnectDiscoveredDevice {
   lastSeenAt: number;
   /** 是否为已配对设备 */
   paired?: boolean;
+  /** 当前是否在线（实时发现或最近探测可达） */
+  online?: boolean;
   /** 最近已知播放状态（如已拉取 /info 或已连接） */
   playbackState?: PlayerState;
 }
@@ -219,6 +224,22 @@ export type ConnectPairConfirmResponse =
   | { status: "invalid"; remainingAttempts: number }
   | { status: "locked" };
 
+/** 当前正在控制本机的远端控制端信息 */
+export interface ConnectConnectedController {
+  /** 控制端设备 ID */
+  id: string;
+  /** 控制端显示名称 */
+  name: string;
+  /** 控制端设备类型 */
+  type: ConnectDeviceType;
+  /** 控制端 IPv4 地址（若可提取） */
+  host?: string;
+  /** 控制端 Connect 服务端口（若控制端已开启） */
+  port?: number;
+  /** 建连认证时间戳（毫秒） */
+  connectedAt: number;
+}
+
 /** Connect 服务运行时状态 */
 export interface ConnectServerStatus {
   /** 是否正在监听 */
@@ -233,6 +254,8 @@ export interface ConnectServerStatus {
   deviceName: string;
   /** 在线已认证控制端数量 */
   connectedClients: number;
+  /** 当前控制本机的已认证控制端列表 */
+  controllers?: ConnectConnectedController[];
   /** 是否正在广播 mDNS */
   advertising: boolean;
   /** 上次启动失败错误 */
@@ -283,6 +306,8 @@ export type ConnectWsClientMessage =
       clientId: string;
       clientName: string;
       clientType: ConnectDeviceType;
+      /** 控制端自身 Connect 服务端口（若已启用，供被控端反转连接） */
+      clientPort?: number;
     }
   | {
       type: "ping";
@@ -325,6 +350,7 @@ export type ConnectWsCommandMessage = {
 export type ConnectWsServerMessage =
   | { type: "authOk"; device: ConnectDeviceInfo; serverTimeMs: number }
   | { type: "authError"; error: string }
+  | { type: "sessionReleased"; reason: "reverse" | "disconnect" }
   | { type: "pong"; clientTimeMs: number; serverTimeMs: number }
   | { type: "ack"; cmdId: string; ok: boolean; error?: string; data?: unknown }
   | { type: "stateSync"; snapshot: ConnectStateSnapshot }
@@ -367,9 +393,10 @@ export interface ConnectApi {
   getStatus: () => Promise<ConnectServerStatus>;
   restart: () => Promise<ConnectServerStatus>;
   getDevices: () => Promise<ConnectDiscoveredDevice[]>;
-  refreshDiscovery: () => Promise<ConnectDiscoveredDevice[]>;
+  refreshDiscovery: (force?: boolean) => Promise<ConnectDiscoveredDevice[]>;
   getTrustedDevices: () => Promise<ConnectTrustedDevice[]>;
   revokeDevice: (deviceId: string) => Promise<void>;
+  releaseController: (deviceId: string, reason?: "reverse" | "disconnect") => Promise<void>;
   generatePairCode: () => Promise<ConnectPairCodeInfo>;
   cancelPairCode: () => Promise<void>;
   respondPairRequest: (requestId: string, approved: boolean) => Promise<void>;

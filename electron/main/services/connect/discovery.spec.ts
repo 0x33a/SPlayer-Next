@@ -9,6 +9,8 @@ import {
   encodeMdnsResponse,
   getLanAddress,
   listLanAddresses,
+  listLanInterfaces,
+  parseArpNeighbors,
   parseMdnsPacket,
 } from "./discovery";
 
@@ -115,5 +117,40 @@ describe("Connect mDNS 编解码", () => {
 
     expect(listLanAddresses(virtualOnly)).toEqual(["192.168.64.1", "100.64.1.5"]);
     expect(getLanAddress(virtualOnly)).toBe("192.168.64.1");
+  });
+
+  it("计算子网定向广播地址并从 ARP 表提取同子网单播邻居", () => {
+    const ifaces = listLanInterfaces({
+      en0: [
+        {
+          address: "192.168.2.237",
+          netmask: "255.255.255.0",
+          family: "IPv4",
+          mac: "00:00:00:00:00:00",
+          internal: false,
+          cidr: "192.168.2.237/24",
+        },
+      ],
+    });
+    expect(ifaces).toEqual([
+      {
+        address: "192.168.2.237",
+        netmask: "255.255.255.0",
+        broadcast: "192.168.2.255",
+      },
+    ]);
+
+    const arpOutput = [
+      "Interface: 192.168.2.237 --- 0x11",
+      "  192.168.2.1           44-f7-70-21-ba-9c     dynamic",
+      "  192.168.2.107         6c-7e-67-c7-8c-c1     dynamic",
+      "  192.168.2.237         aa-bb-cc-dd-ee-ff     dynamic",
+      "  192.168.2.255         ff-ff-ff-ff-ff-ff     static",
+      "  198.18.0.1            00-00-00-00-00-01     dynamic",
+      "  224.0.0.251           01-00-5e-00-00-fb     static",
+      "  10.0.0.5              00-00-00-00-00-02     dynamic",
+    ].join("\n");
+
+    expect(parseArpNeighbors(arpOutput, ifaces)).toEqual(["192.168.2.1", "192.168.2.107"]);
   });
 });

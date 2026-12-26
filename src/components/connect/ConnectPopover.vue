@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import type { ConnectDiscoveredDevice } from "@shared/types/connect";
 import { useConnectStore } from "@/stores/connect";
-import { useStatusStore } from "@/stores/status";
 import { useSettingsDialog } from "@/settings/useSettingsDialog";
 import IconLucideSpeaker from "~icons/lucide/speaker";
 import IconLucideLaptop from "~icons/lucide/laptop";
@@ -10,6 +9,7 @@ import IconLucideRefreshCw from "~icons/lucide/refresh-cw";
 import IconLucideQrCode from "~icons/lucide/qr-code";
 import IconLucideUnplug from "~icons/lucide/unplug";
 import IconLucideSettings from "~icons/lucide/settings";
+import IconLucideArrowLeftRight from "~icons/lucide/arrow-left-right";
 
 withDefaults(
   defineProps<{
@@ -21,7 +21,6 @@ withDefaults(
 
 const { t } = useI18n();
 const connect = useConnectStore();
-const status = useStatusStore();
 const settingsDialog = useSettingsDialog();
 const open = ref(false);
 const refreshing = ref(false);
@@ -31,44 +30,62 @@ const buttonType = computed<"default" | "cover" | "primary">(() =>
   connect.isRemote ? "primary" : "default",
 );
 
-/** 打开弹窗时刷新局域网发现 */
-watch(open, (value) => {
-  if (value) void refresh();
+/** 当前是否正被其他设备遥控 */
+const isControlledByOther = computed(
+  () => !connect.isRemote && connect.incomingControllers.length > 0,
+);
+
+/** 过滤掉已在顶部活跃卡片展示的设备，避免列表重复显示同一台设备 */
+const otherDevices = computed(() => {
+  const hiddenIds = new Set<string>();
+  if (connect.isRemote && connect.targetDevice) {
+    hiddenIds.add(connect.targetDevice.id);
+  }
+  if (isControlledByOther.value) {
+    for (const ctrl of connect.incomingControllers) hiddenIds.add(ctrl.id);
+  }
+  return connect.discoveredDevices.filter((device) => !hiddenIds.has(device.id));
 });
 
-const refresh = async (): Promise<void> => {
+/** 反转连接并关闭浮层 */
+const onReverseConnect = (ctrl: (typeof connect.incomingControllers)[number]): void => {
+  void connect.reverseConnect(ctrl).then((ok) => {
+    if (ok) open.value = false;
+  });
+};
+
+/** 强制刷新动画最短展示时长（毫秒），避免瞬时结束缺少反馈 */
+const MIN_REFRESH_SPIN_MS = 1800;
+
+/** 打开弹窗时执行静默扫描，不清空旧列表也不转刷新图标 */
+watch(open, (value) => {
+  if (value) void connect.refreshDiscovery(false);
+});
+
+/** 点击刷新按钮执行强制刷新，持续旋转图标给予扫描反馈 */
+const forceRefresh = async (): Promise<void> => {
+  if (refreshing.value) return;
   refreshing.value = true;
   try {
-    await connect.refreshDiscovery();
+    await Promise.all([
+      connect.refreshDiscovery(true),
+      new Promise<void>((resolve) => window.setTimeout(resolve, MIN_REFRESH_SPIN_MS)),
+    ]);
   } finally {
     refreshing.value = false;
   }
 };
 
-/**
- * 判断设备智能默认操作：
- * A 正在播放 → 接力转移；否则（含 B 在播且 A 空闲）→ 仅遥控
- */
-const defaultMode = (): "control" | "transfer" =>
-  !connect.isRemote && status.isPlaying ? "transfer" : "control";
-
-/** 点击设备主区域：未配对则打开配对码弹窗并同步发起握手，已配对则按智能默认连接 */
+/** 点击设备整行：未配对则打开配对码弹窗并同步发起握手，已配对则由 auto 模式自动判断接力或遥控 */
 const onDeviceClick = (device: ConnectDiscoveredDevice): void => {
   if (!device.paired) {
     open.value = false;
     void connect.startPairingWithDevice(device, () => {
-      void connect.connectToDevice(device, defaultMode());
+      void connect.connectToDevice(device, "auto");
     });
     return;
   }
-  void connect.connectToDevice(device, defaultMode()).then((ok) => {
-    if (ok) open.value = false;
-  });
-};
-
-/** 显式选择「仅遥控」或「接力播放」 */
-const onConnectMode = (device: ConnectDiscoveredDevice, mode: "control" | "transfer"): void => {
-  void connect.connectToDevice(device, mode).then((ok) => {
+  void connect.connectToDevice(device, "auto").then((ok) => {
     if (ok) open.value = false;
   });
 };
@@ -91,7 +108,7 @@ const enableService = async (): Promise<void> => {
   enabling.value = true;
   try {
     const ok = await connect.enableService();
-    if (ok) await refresh();
+    if (ok) await connect.refreshDiscovery(false);
   } finally {
     enabling.value = false;
   }
@@ -113,10 +130,19 @@ const enableService = async (): Promise<void> => {
         :variant="connect.isRemote ? 'tertiary' : 'ghost'"
         circle
         size="large"
+        class="relative"
         :class="connect.isRemote ? undefined : cover ? 'text-cover/50' : 'text-on-surface-variant'"
         :title="t('connect.title')"
       >
-        <template #icon><IconLucideSpeaker /></template>
+        <template #icon>
+          <span class="relative inline-flex">
+            <IconLucideSpeaker />
+            <span
+              v-if="isControlledByOther"
+              class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-green-500"
+            />
+          </span>
+        </template>
       </SButton>
     </template>
 
@@ -149,11 +175,13 @@ const enableService = async (): Promise<void> => {
             variant="ghost"
             circle
             size="small"
-            :loading="refreshing"
+            :aria-busy="refreshing"
             :title="t('connect.refresh')"
-            @click="refresh"
+            @click="forceRefresh"
           >
-            <template #icon><IconLucideRefreshCw /></template>
+            <template #icon>
+              <IconLucideRefreshCw :class="{ 'animate-spin': refreshing }" />
+            </template>
           </SButton>
         </div>
       </div>
@@ -188,7 +216,8 @@ const enableService = async (): Promise<void> => {
           <div class="truncate text-sm font-medium text-primary">
             {{ connect.targetDevice.name }}
           </div>
-          <div class="text-xs text-on-surface-variant">
+          <div class="truncate text-xs text-on-surface-variant tabular-nums">
+            {{ connect.targetDevice.host }}:{{ connect.targetDevice.port }} ·
             {{
               connect.clientState.phase === "reconnecting"
                 ? t("connect.reconnecting")
@@ -202,36 +231,80 @@ const enableService = async (): Promise<void> => {
         </SButton>
       </div>
 
-      <!-- 局域网发现列表 -->
-      <div class="max-h-72 overflow-y-auto p-2 flex flex-col gap-1">
+      <!-- 当前正在控制本机的设备（支持一键反转连接） -->
+      <div
+        v-for="ctrl in isControlledByOther ? connect.incomingControllers : []"
+        :key="`ctrl-${ctrl.id}`"
+        class="flex flex-col gap-2 bg-primary/8 px-3.5 py-2.5 border-b border-b-solid border-b-on-surface/8"
+      >
+        <div class="flex items-center gap-2.5">
+          <div class="relative shrink-0">
+            <IconLucideSmartphone v-if="ctrl.type === 'mobile'" class="size-4 text-primary" />
+            <IconLucideLaptop v-else class="size-4 text-primary" />
+            <span class="absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full bg-green-500" />
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="truncate text-sm font-medium text-primary">
+              {{ ctrl.name }}
+            </div>
+            <div class="truncate text-xs text-on-surface-variant tabular-nums">
+              <template v-if="ctrl.host && ctrl.port">{{ ctrl.host }}:{{ ctrl.port }} ·</template>
+              {{ t("connect.controlledByLabel") }}
+            </div>
+          </div>
+        </div>
+        <div class="flex items-center gap-1.5 pl-6">
+          <SButton type="primary" variant="secondary" size="small" @click="onReverseConnect(ctrl)">
+            <template #icon><IconLucideArrowLeftRight /></template>
+            {{ t("connect.reverseConnect") }}
+          </SButton>
+          <SButton variant="ghost" size="small" @click="connect.releaseController(ctrl.id)">
+            <template #icon><IconLucideUnplug /></template>
+            {{ t("connect.disconnect") }}
+          </SButton>
+        </div>
+      </div>
+
+      <!-- 局域网发现列表（已去重） -->
+      <div
+        v-if="otherDevices.length > 0 || (!connect.isRemote && !isControlledByOther)"
+        class="max-h-72 overflow-y-auto p-2 flex flex-col gap-1"
+      >
         <div
-          v-if="connect.discoveredDevices.length === 0"
+          v-if="otherDevices.length === 0"
           class="px-2 py-6 text-center text-xs text-on-surface-variant"
         >
-          {{ t("connect.noDevices") }}
+          {{ refreshing ? t("connect.scanning") : t("connect.noDevices") }}
         </div>
         <div
-          v-for="device in connect.discoveredDevices"
+          v-for="device in otherDevices"
           :key="device.id"
-          class="flex flex-col gap-1.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-on-surface/5"
+          class="rounded-lg px-2.5 py-2 transition-colors hover:bg-on-surface/5"
+          :class="device.paired && device.online === false ? 'opacity-65' : undefined"
         >
           <button
             type="button"
             class="flex w-full items-center gap-2.5 text-left bg-transparent border-0 p-0 appearance-none outline-none cursor-pointer text-inherit"
             @click="onDeviceClick(device)"
           >
-            <IconLucideSmartphone
-              v-if="device.type === 'mobile'"
-              class="size-4 shrink-0 text-on-surface-variant"
-            />
-            <IconLucideLaptop v-else class="size-4 shrink-0 text-on-surface-variant" />
+            <div class="relative shrink-0">
+              <IconLucideSmartphone
+                v-if="device.type === 'mobile'"
+                class="size-4 text-on-surface-variant"
+              />
+              <IconLucideLaptop v-else class="size-4 text-on-surface-variant" />
+              <span
+                class="absolute -bottom-0.5 -right-0.5 size-1.5 rounded-full"
+                :class="device.online === false ? 'bg-on-surface-variant/45' : 'bg-green-500'"
+              />
+            </div>
             <div class="min-w-0 flex-1">
               <div class="truncate text-sm font-medium">{{ device.name }}</div>
               <div class="truncate text-xs text-on-surface-variant/75 tabular-nums">
                 {{ device.host }}:{{ device.port }} ·
                 {{
                   device.paired
-                    ? t("connect.paired")
+                    ? `${t("connect.paired")} · ${device.online === false ? t("connect.offline") : t("connect.online")}`
                     : connect.pairingDeviceId === device.id &&
                         connect.pairingHandshakeState === "waiting"
                       ? t("connect.pair.handshakeWaitingShort")
@@ -240,23 +313,6 @@ const enableService = async (): Promise<void> => {
               </div>
             </div>
           </button>
-
-          <div
-            v-if="device.paired && connect.targetDevice?.id !== device.id"
-            class="flex items-center gap-1.5 pl-6"
-          >
-            <SButton size="small" variant="secondary" @click="onConnectMode(device, 'control')">
-              {{ t("connect.modeControl") }}
-            </SButton>
-            <SButton
-              size="small"
-              type="primary"
-              variant="secondary"
-              @click="onConnectMode(device, 'transfer')"
-            >
-              {{ t("connect.modeTransfer") }}
-            </SButton>
-          </div>
         </div>
       </div>
     </div>

@@ -955,9 +955,11 @@ const api = {
     getStatus: () => ipcRenderer.invoke("connect:getStatus"),
     restart: () => ipcRenderer.invoke("connect:restart"),
     getDevices: () => ipcRenderer.invoke("connect:getDevices"),
-    refreshDiscovery: () => ipcRenderer.invoke("connect:refreshDiscovery"),
+    refreshDiscovery: (force?: boolean) => ipcRenderer.invoke("connect:refreshDiscovery", force),
     getTrustedDevices: () => ipcRenderer.invoke("connect:getTrustedDevices"),
     revokeDevice: (deviceId: string) => ipcRenderer.invoke("connect:revokeDevice", deviceId),
+    releaseController: (deviceId: string, reason?: "reverse" | "disconnect") =>
+      ipcRenderer.invoke("connect:releaseController", deviceId, reason),
     generatePairCode: () => ipcRenderer.invoke("connect:generatePairCode"),
     cancelPairCode: () => ipcRenderer.invoke("connect:cancelPairCode"),
     respondPairRequest: (requestId: string, approved: boolean) =>

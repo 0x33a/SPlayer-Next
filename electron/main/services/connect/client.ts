@@ -30,9 +30,10 @@ interface PendingCommand {
 /** 创建 Connect 控制端客户端（运行于主进程，避免 Token 暴露给渲染层） */
 export const createConnectClient = (options: {
   auth: ConnectAuthManager;
-  getSelfIdentity: () => { clientId: string; clientName: string };
+  getSelfIdentity: () => { clientId: string; clientName: string; clientPort?: number };
   onStateChanged: (state: ConnectClientState) => void;
   onRemoteEvent: (event: ConnectWsServerMessage) => void;
+  onOutgoingPaired?: (device: ConnectDiscoveredDevice) => void;
 }) => {
   let ws: WebSocket | null = null;
   let pingTimer: NodeJS.Timeout | null = null;
@@ -172,6 +173,7 @@ export const createConnectClient = (options: {
             clientId: self.clientId,
             clientName: self.clientName,
             clientType: "desktop",
+            ...(self.clientPort ? { clientPort: self.clientPort } : {}),
           } satisfies ConnectWsClientMessage),
         );
       });
@@ -213,6 +215,18 @@ export const createConnectClient = (options: {
             options.auth.removeOutgoingToken(device.id);
           }
           finishReject(msg.error);
+          return;
+        }
+
+        if (msg.type === "sessionReleased") {
+          manualDisconnect = true;
+          clearTimers("Session released by host");
+          try {
+            socket.close(1000, "session released");
+          } catch {}
+          if (ws === socket) ws = null;
+          lastStateSeq = -1;
+          setState({ phase: "disconnected", target: null, snapshot: null, error: null });
           return;
         }
 
@@ -382,6 +396,18 @@ export const createConnectClient = (options: {
         token: res.token,
         pairedAt: Date.now(),
       });
+      options.onOutgoingPaired?.({
+        id: res.device.id,
+        name: res.device.name,
+        type: res.device.type,
+        host: device.host,
+        port: device.port,
+        protocolVersion: res.device.protocolVersion,
+        authRequired: res.device.authRequired,
+        lastSeenAt: Date.now(),
+        paired: true,
+        online: true,
+      });
     }
     return res;
   };
@@ -412,6 +438,18 @@ export const createConnectClient = (options: {
         port: input.port,
         token: res.token,
         pairedAt: Date.now(),
+      });
+      options.onOutgoingPaired?.({
+        id: res.device.id,
+        name: res.device.name,
+        type: res.device.type,
+        host: input.host,
+        port: input.port,
+        protocolVersion: res.device.protocolVersion,
+        authRequired: res.device.authRequired,
+        lastSeenAt: Date.now(),
+        paired: true,
+        online: true,
       });
     }
     return res;

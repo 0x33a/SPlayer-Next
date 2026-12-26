@@ -492,6 +492,10 @@ export const createConnectAuthManager = (
   const isOutgoingPaired = (deviceId: string): boolean =>
     load().outgoingTokens.some((item) => item.deviceId === deviceId);
 
+  /** 列出控制端已保存的远端设备凭据浅拷贝（用于强制刷新时直连探测） */
+  const listOutgoingTokens = (): ConnectOutgoingToken[] =>
+    load().outgoingTokens.map((item) => ({ ...item }));
+
   /** 关闭时清理内存中的临时配对状态 */
   const clearEphemeral = (): void => {
     for (const id of pendingRequests.keys()) {
@@ -517,6 +521,7 @@ export const createConnectAuthManager = (
     getOutgoingToken,
     removeOutgoingToken,
     isOutgoingPaired,
+    listOutgoingTokens,
     clearEphemeral,
   };
 };
