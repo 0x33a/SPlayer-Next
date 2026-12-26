@@ -71,7 +71,13 @@ export const useConnectStore = defineStore("connect", () => {
   const pairCodeInfo = ref<ConnectPairCodeInfo | null>(null);
   const pairCodeOpen = ref(false);
   const pairingDeviceId = ref<string | null>(null);
-  const pairVerifyCode = ref<string | null>(null);
+  const pairingTarget = ref<ConnectDiscoveredDevice | null>(null);
+  const pairingRequestId = ref<string | null>(null);
+  const pairingExpiresAt = ref(0);
+  const pairingHandshakeState = ref<
+    "idle" | "sending" | "waiting" | "rejected" | "expired" | "error"
+  >("idle");
+  const pairingError = ref<string | null>(null);
   const clientState = ref<ConnectClientState>({
     phase: "disconnected",
     target: null,
@@ -92,6 +98,8 @@ export const useConnectStore = defineStore("connect", () => {
   let initialized = false;
   let unsubscribers: Array<() => void> = [];
   let pairPollTimer: number | null = null;
+  let pairingOnApproved: (() => void) | undefined;
+  let pairingAttemptToken = 0;
 
   /** 拉取远端队列分页（不覆盖本机持久化队列） */
   const fetchRemoteQueue = async (): Promise<void> => {
@@ -115,12 +123,23 @@ export const useConnectStore = defineStore("connect", () => {
 
   /** 停止路径 A 轮询 */
   const stopPairPolling = (): void => {
+    pairingAttemptToken += 1;
     if (pairPollTimer !== null) {
       window.clearTimeout(pairPollTimer);
       pairPollTimer = null;
     }
     pairingDeviceId.value = null;
-    pairVerifyCode.value = null;
+    pairingRequestId.value = null;
+    pairingExpiresAt.value = 0;
+  };
+
+  /** 取消面向指定设备的握手配对流程 */
+  const cancelTargetPairing = (): void => {
+    stopPairPolling();
+    pairingTarget.value = null;
+    pairingHandshakeState.value = "idle";
+    pairingError.value = null;
+    pairingOnApproved = undefined;
   };
 
   /** 处理远端曲目不可用提示 */
@@ -273,46 +292,95 @@ export const useConnectStore = defineStore("connect", () => {
     return res;
   };
 
-  /** 路径 A：向未配对设备发起一键确认配对并轮询结果 */
-  const requestPairAndWait = async (
+  /** 路径 A / 握手配对：打开配对码引导弹窗并同步向对端发起握手请求 */
+  const startPairingWithDevice = async (
     device: ConnectDiscoveredDevice,
     onApproved?: () => void,
   ): Promise<void> => {
     stopPairPolling();
+    const token = pairingAttemptToken;
+    pairingTarget.value = device;
     pairingDeviceId.value = device.id;
+    pairingHandshakeState.value = "sending";
+    pairingError.value = null;
+    pairingOnApproved = onApproved;
+    pairCodeOpen.value = true;
+
     try {
       const req = await window.api.connect.requestPair(device);
-      pairVerifyCode.value = req.verifyCode;
-      toast.info(i18n.global.t("connect.pair.waitingApproval", { code: req.verifyCode }));
+      if (token !== pairingAttemptToken) return;
+      pairingRequestId.value = req.requestId;
+      pairingExpiresAt.value = req.expiresAt;
+      pairingHandshakeState.value = "waiting";
 
       const poll = async (): Promise<void> => {
+        if (token !== pairingAttemptToken) return;
         try {
           const res = await window.api.connect.confirmPairRequest(device, req.requestId);
+          if (token !== pairingAttemptToken) return;
           if (res.status === "pending") {
             pairPollTimer = window.setTimeout(() => void poll(), 1200);
             return;
           }
-          stopPairPolling();
           if (res.status === "approved") {
+            const cb = pairingOnApproved;
+            cancelTargetPairing();
+            pairCodeOpen.value = false;
             toast.success(i18n.global.t("connect.pair.success", { name: res.device.name }));
             await refreshDiscovery();
-            onApproved?.();
+            cb?.();
           } else if (res.status === "rejected") {
+            stopPairPolling();
+            pairingHandshakeState.value = "rejected";
             toast.warning(i18n.global.t("connect.pair.rejected"));
           } else {
+            stopPairPolling();
+            pairingHandshakeState.value = "expired";
             toast.warning(i18n.global.t("connect.pair.expired"));
           }
-        } catch {
+        } catch (error) {
+          if (token !== pairingAttemptToken) return;
           stopPairPolling();
-          toast.error(i18n.global.t("connect.pair.failed"));
+          pairingHandshakeState.value = "error";
+          pairingError.value =
+            error instanceof Error ? error.message : i18n.global.t("connect.pair.failed");
         }
       };
 
       pairPollTimer = window.setTimeout(() => void poll(), 1000);
     } catch (error) {
+      if (token !== pairingAttemptToken) return;
       stopPairPolling();
-      toast.error(error instanceof Error ? error.message : i18n.global.t("connect.pair.failed"));
+      pairingHandshakeState.value = "error";
+      pairingError.value =
+        error instanceof Error ? error.message : i18n.global.t("connect.pair.failed");
     }
+  };
+
+  /** 提交目标设备弹窗上显示的 6 位配对码完成握手配对 */
+  const submitTargetPairCode = async (code: string): Promise<ConnectPairConfirmResponse> => {
+    const device = pairingTarget.value;
+    if (!device) return { status: "expired" };
+    const res = await pairWithCode({
+      host: device.host,
+      port: device.port,
+      code,
+      ...(pairingRequestId.value ? { requestId: pairingRequestId.value } : {}),
+    });
+    if (res.status === "approved") {
+      const cb = pairingOnApproved;
+      cancelTargetPairing();
+      pairCodeOpen.value = false;
+      toast.success(i18n.global.t("connect.pair.success", { name: res.device.name }));
+      cb?.();
+    } else if (res.status === "rejected") {
+      stopPairPolling();
+      pairingHandshakeState.value = "rejected";
+    } else if (res.status === "expired") {
+      stopPairPolling();
+      pairingHandshakeState.value = "expired";
+    }
+    return res;
   };
 
   /**
@@ -417,7 +485,11 @@ export const useConnectStore = defineStore("connect", () => {
     pairCodeInfo,
     pairCodeOpen,
     pairingDeviceId,
-    pairVerifyCode,
+    pairingTarget,
+    pairingRequestId,
+    pairingExpiresAt,
+    pairingHandshakeState,
+    pairingError,
     clientState,
     remoteQueue,
     remoteQueueTotal,
@@ -434,7 +506,9 @@ export const useConnectStore = defineStore("connect", () => {
     cancelPairCode,
     respondPairRequest,
     pairWithCode,
-    requestPairAndWait,
+    startPairingWithDevice,
+    submitTargetPairCode,
+    cancelTargetPairing,
     stopPairPolling,
     connectToDevice,
     disconnect,

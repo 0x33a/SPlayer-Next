@@ -37,6 +37,8 @@ interface PendingPairRequest {
   event: ConnectPairRequestEvent;
   status: "pending" | "approved" | "rejected";
   issuedToken?: string;
+  attempts: number;
+  locked: boolean;
 }
 
 /** 路径 B 活跃配对码 */
@@ -273,9 +275,9 @@ export const createConnectAuthManager = (
       verifyCode,
       expiresAt,
     };
-    pendingRequests.set(requestId, { event, status: "pending" });
+    pendingRequests.set(requestId, { event, status: "pending", attempts: 0, locked: false });
     hooks.onPairRequest?.(event);
-    return { requestId, verifyCode, expiresAt };
+    return { requestId, expiresAt };
   };
 
   /**
@@ -360,27 +362,92 @@ export const createConnectAuthManager = (
   };
 
   /**
-   * 路径 B：校验客户端提交的 6 位配对码（最多 5 次失败）
-   * @param input - 配对码与发起端元数据
+   * 路径 B / 握手配对码校验（最多 5 次失败）
+   * 优先匹配关联的待批握手请求（requestId 或同 clientId 最新 pending 请求），其次匹配主动生成的配对码
+   * @param input - 配对码、可选握手请求 ID 与发起端元数据
    * @returns 配对确认结果
    */
   const confirmWithCode = (input: {
     code: string;
+    requestId?: string;
     clientId: string;
     clientName: string;
     clientType: ConnectDeviceType;
   }): ConnectPairConfirmResponse => {
-    if (!activeCode) return { status: "expired" };
-    if (activeCode.info.expiresAt <= now()) {
+    pruneRequests();
+    const submitted = Buffer.from(input.code.trim(), "utf8");
+    const isCodeMatch = (expectedCode: string): boolean => {
+      const expected = Buffer.from(expectedCode, "utf8");
+      return expected.length === submitted.length && timingSafeEqual(expected, submitted);
+    };
+
+    const current = now();
+    const hasActiveCode = activeCode !== null && activeCode.info.expiresAt > current;
+    if (activeCode && !hasActiveCode) {
       activeCode = null;
-      return { status: "expired" };
     }
+
+    // 定位对应的 pending 握手请求（优先按 requestId，否则取同 clientId 最新的一条）
+    let pendingId: string | undefined;
+    let pendingEntry: PendingPairRequest | undefined;
+    if (input.requestId) {
+      const candidate = pendingRequests.get(input.requestId);
+      if (candidate && candidate.event.clientId === input.clientId) {
+        pendingId = input.requestId;
+        pendingEntry = candidate;
+      }
+    } else {
+      for (const [id, entry] of pendingRequests) {
+        if (entry.event.clientId === input.clientId && entry.status === "pending") {
+          pendingId = id;
+          pendingEntry = entry;
+        }
+      }
+    }
+
+    if (pendingEntry && pendingId) {
+      if (pendingEntry.status !== "pending") {
+        return pendingEntry.status === "rejected" ? { status: "rejected" } : { status: "expired" };
+      }
+      if (pendingEntry.locked) {
+        // 若仍存在未被锁定的主动配对码，允许其兜底匹配
+        if (hasActiveCode && activeCode && !activeCode.locked && isCodeMatch(activeCode.code)) {
+          activeCode = null;
+          pendingRequests.delete(pendingId);
+          hooks.onPairRequestClosed?.(pendingId);
+          const token = issueTokenForClient(input.clientId, input.clientName, input.clientType);
+          return { status: "approved", token, device: hooks.getSelfInfo() };
+        }
+        return { status: "locked" };
+      }
+      if (isCodeMatch(pendingEntry.event.verifyCode)) {
+        pendingRequests.delete(pendingId);
+        hooks.onPairRequestClosed?.(pendingId);
+        const token = issueTokenForClient(input.clientId, input.clientName, input.clientType);
+        return { status: "approved", token, device: hooks.getSelfInfo() };
+      }
+      // 握手码未命中时，如主动生成的配对码恰好匹配则放行并关闭对端确认弹窗
+      if (hasActiveCode && activeCode && !activeCode.locked && isCodeMatch(activeCode.code)) {
+        activeCode = null;
+        pendingRequests.delete(pendingId);
+        hooks.onPairRequestClosed?.(pendingId);
+        const token = issueTokenForClient(input.clientId, input.clientName, input.clientType);
+        return { status: "approved", token, device: hooks.getSelfInfo() };
+      }
+      pendingEntry.attempts += 1;
+      const remaining = Math.max(0, CONNECT_MAX_PAIR_ATTEMPTS - pendingEntry.attempts);
+      if (remaining === 0) {
+        pendingEntry.locked = true;
+        hooks.onPairRequestClosed?.(pendingId);
+        return { status: "locked" };
+      }
+      return { status: "invalid", remainingAttempts: remaining };
+    }
+
+    if (!activeCode) return { status: "expired" };
     if (activeCode.locked) return { status: "locked" };
 
-    const expected = Buffer.from(activeCode.code, "utf8");
-    const actual = Buffer.from(input.code.trim(), "utf8");
-    const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
-    if (!matches) {
+    if (!isCodeMatch(activeCode.code)) {
       activeCode.attempts += 1;
       const remaining = Math.max(0, CONNECT_MAX_PAIR_ATTEMPTS - activeCode.attempts);
       activeCode.info.remainingAttempts = remaining;

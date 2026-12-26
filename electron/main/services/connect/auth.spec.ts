@@ -48,8 +48,10 @@ describe("Connect 配对与 Token 管理", () => {
       clientName: "Desktop A",
       clientType: "desktop",
     });
-    expect(req.verifyCode).toMatch(/^\d{6}$/);
+    // 6 位核对码仅在对端弹窗显示，绝不回传给发起端
+    expect("verifyCode" in req).toBe(false);
     expect(onPairRequest).toHaveBeenCalledOnce();
+    expect(onPairRequest.mock.calls[0]?.[0]?.verifyCode).toMatch(/^\d{6}$/);
     expect(auth.confirmPairRequest(req.requestId, "device-a").status).toBe("pending");
 
     expect(auth.respondPairRequest(req.requestId, true)).toBe(true);
@@ -72,6 +74,64 @@ describe("Connect 配对与 Token 管理", () => {
     expect(auth.revokeDevice("device-a")).toBe(true);
     expect(onDeviceRevoked).toHaveBeenCalledWith("device-a");
     expect(auth.verifyToken(confirm.token)).toBeNull();
+  });
+
+  it("握手后输入对端弹窗显示的 6 位码可直接完成配对并关闭弹窗，错误 5 次锁定", () => {
+    const clock = 2000;
+    const onPairRequest = vi.fn();
+    const onPairRequestClosed = vi.fn();
+    const auth = createConnectAuthManager(
+      makeStorageFile(),
+      { getSelfInfo: () => selfInfo, onPairRequest, onPairRequestClosed },
+      () => clock,
+    );
+
+    const req = auth.createPairRequest({
+      clientId: "device-x",
+      clientName: "Mac X",
+      clientType: "desktop",
+    });
+    const peerCode = onPairRequest.mock.calls[0]?.[0]?.verifyCode as string;
+    expect(peerCode).toMatch(/^\d{6}$/);
+
+    const ok = auth.confirmWithCode({
+      requestId: req.requestId,
+      code: peerCode,
+      clientId: "device-x",
+      clientName: "Mac X",
+      clientType: "desktop",
+    });
+    expect(ok.status).toBe("approved");
+    expect(onPairRequestClosed).toHaveBeenCalledWith(req.requestId);
+
+    const req2 = auth.createPairRequest({
+      clientId: "device-y",
+      clientName: "Mac Y",
+      clientType: "desktop",
+    });
+    const peerCode2 = onPairRequest.mock.calls[1]?.[0]?.verifyCode as string;
+    const wrong = peerCode2 === "000000" ? "111111" : "000000";
+    for (let i = 1; i < CONNECT_MAX_PAIR_ATTEMPTS; i++) {
+      expect(
+        auth.confirmWithCode({
+          requestId: req2.requestId,
+          code: wrong,
+          clientId: "device-y",
+          clientName: "Mac Y",
+          clientType: "desktop",
+        }),
+      ).toEqual({ status: "invalid", remainingAttempts: CONNECT_MAX_PAIR_ATTEMPTS - i });
+    }
+    expect(
+      auth.confirmWithCode({
+        requestId: req2.requestId,
+        code: wrong,
+        clientId: "device-y",
+        clientName: "Mac Y",
+        clientType: "desktop",
+      }),
+    ).toEqual({ status: "locked" });
+    expect(onPairRequestClosed).toHaveBeenCalledWith(req2.requestId);
   });
 
   it("路径 A：拒绝与超时均返回对应状态", () => {

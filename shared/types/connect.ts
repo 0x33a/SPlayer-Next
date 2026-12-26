@@ -202,12 +202,10 @@ export interface ConnectPairCodeInfo {
   port: number;
 }
 
-/** 路径 A 发起配对响应 */
+/** 路径 A 发起配对响应（6 位核对码仅在对端弹窗显示，不回传给发起端） */
 export interface ConnectPairRequestResponse {
   /** 请求唯一标识 */
   requestId: string;
-  /** 6 位核对码 */
-  verifyCode: string;
   /** 过期时间戳（毫秒） */
   expiresAt: number;
 }
@@ -360,6 +358,8 @@ export interface ConnectPairWithCodeInput {
   host: string;
   port: number;
   code: string;
+  /** 关联的握手请求 ID（从设备列表点击未配对设备发起时携带） */
+  requestId?: string;
 }
 
 /** Connect 事件推送载荷，供 IPC 与 preload 共享 */

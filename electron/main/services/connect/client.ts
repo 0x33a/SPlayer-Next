@@ -397,6 +397,7 @@ export const createConnectClient = (options: {
         method: "POST",
         body: JSON.stringify({
           code: input.code,
+          ...(input.requestId ? { requestId: input.requestId } : {}),
           clientId: self.clientId,
           clientName: self.clientName,
           clientType: "desktop",

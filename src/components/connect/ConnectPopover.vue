@@ -52,10 +52,11 @@ const refresh = async (): Promise<void> => {
 const defaultMode = (): "control" | "transfer" =>
   !connect.isRemote && status.isPlaying ? "transfer" : "control";
 
-/** 点击设备主区域：未配对则发起路径 A 一键配对，已配对则按智能默认连接 */
+/** 点击设备主区域：未配对则打开配对码弹窗并同步发起握手，已配对则按智能默认连接 */
 const onDeviceClick = (device: ConnectDiscoveredDevice): void => {
   if (!device.paired) {
-    void connect.requestPairAndWait(device, () => {
+    open.value = false;
+    void connect.startPairingWithDevice(device, () => {
       void connect.connectToDevice(device, defaultMode());
     });
     return;
@@ -231,8 +232,9 @@ const enableService = async (): Promise<void> => {
                 {{
                   device.paired
                     ? t("connect.paired")
-                    : connect.pairingDeviceId === device.id && connect.pairVerifyCode
-                      ? t("connect.pair.codeHint", { code: connect.pairVerifyCode })
+                    : connect.pairingDeviceId === device.id &&
+                        connect.pairingHandshakeState === "waiting"
+                      ? t("connect.pair.handshakeWaitingShort")
                       : t("connect.unpaired")
                 }}
               </div>

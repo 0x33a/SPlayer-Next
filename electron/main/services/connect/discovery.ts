@@ -20,6 +20,8 @@ const DEFAULT_TTL_SEC = 120;
 const DEVICE_STALE_MS = 180_000;
 const MAX_DISCOVERED_DEVICES = 64;
 const PRUNE_INTERVAL_MS = 60_000;
+const BROWSE_INTERVAL_MS = 30_000;
+const ANNOUNCE_INTERVAL_MS = 60_000;
 
 /** 常见虚拟、隧道、桥接与代理网卡名模式 */
 const VIRTUAL_INTERFACE_PATTERN =
@@ -360,6 +362,8 @@ export const createConnectDiscovery = (options: {
   let socket: dgram.Socket | null = null;
   let advertising = false;
   let pruneTimer: NodeJS.Timeout | null = null;
+  let browseTimer: NodeJS.Timeout | null = null;
+  let announceTimer: NodeJS.Timeout | null = null;
   const devices = new Map<string, ConnectDiscoveredDevice>();
 
   /** 广播当前设备列表 */
@@ -489,6 +493,16 @@ export const createConnectDiscovery = (options: {
           pruneTimer = setInterval(prune, PRUNE_INTERVAL_MS);
           pruneTimer.unref?.();
         }
+        if (!browseTimer) {
+          browseTimer = setInterval(browse, BROWSE_INTERVAL_MS);
+          browseTimer.unref?.();
+        }
+        if (!announceTimer) {
+          announceTimer = setInterval(() => {
+            if (advertising) announce();
+          }, ANNOUNCE_INTERVAL_MS);
+          announceTimer.unref?.();
+        }
         if (advertising) announce();
         browse();
         if (!settled) {
@@ -499,13 +513,37 @@ export const createConnectDiscovery = (options: {
     });
   };
 
-  /** 停止广播与浏览，发送 goodbye 报文 */
+  /**
+   * 切换本机是否对外广播服务，不影响常驻浏览扫描
+   * @param enabled - 是否广播本机服务记录
+   */
+  const setAdvertising = (enabled: boolean): void => {
+    if (advertising === enabled) return;
+    if (enabled) {
+      advertising = true;
+      announce(DEFAULT_TTL_SEC);
+      browse();
+    } else {
+      announce(0);
+      advertising = false;
+    }
+  };
+
+  /** 停止广播与浏览，发送 goodbye 报文并释放套接字 */
   const stop = (): void => {
     if (advertising) announce(0);
     advertising = false;
     if (pruneTimer) {
       clearInterval(pruneTimer);
       pruneTimer = null;
+    }
+    if (browseTimer) {
+      clearInterval(browseTimer);
+      browseTimer = null;
+    }
+    if (announceTimer) {
+      clearInterval(announceTimer);
+      announceTimer = null;
     }
     if (socket) {
       try {
@@ -523,6 +561,7 @@ export const createConnectDiscovery = (options: {
     start,
     stop,
     browse,
+    setAdvertising,
     announce: () => announce(DEFAULT_TTL_SEC),
     getDevices: (): ConnectDiscoveredDevice[] => Array.from(devices.values()),
     isAdvertising: (): boolean => advertising && socket !== null,

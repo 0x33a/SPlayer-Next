@@ -323,4 +323,70 @@ describe("Connect WebSocket 会话与命令分发", () => {
     await sendCmd({ cmdId: "9", action: "replaceQueue", tracks: huge });
     expect(mock.sent.at(-1)).toMatchObject({ type: "ack", cmdId: "9", ok: false });
   });
+
+  it("HTTP 握手接口不回传 verifyCode，且支持携带 requestId 提交对端 6 位码配对", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "splayer-connect-srv-pair-"));
+    tempDirs.push(dir);
+    let shownCode = "";
+    const closedIds: string[] = [];
+    const auth = createConnectAuthManager(path.join(dir, "connect.json"), {
+      getSelfInfo: makeSelf,
+      onPairRequest: (event) => {
+        shownCode = event.verifyCode;
+      },
+      onPairRequestClosed: (id) => closedIds.push(id),
+    });
+    const routes = buildConnectRoutes({
+      auth,
+      getSelfInfo: makeSelf,
+      buildStateSnapshot: () => makeState(1),
+      getQueueSnapshot: async () => ({
+        queueVersion: 1,
+        tracks: [],
+        total: 0,
+        currentIndex: -1,
+        offset: 0,
+      }),
+      getLyricSnapshot: () => ({ trackId: null, lyric: [], source: null, lyricOffsetMs: 0 }),
+      searchOnline: async (o) => ({
+        platform: o.platform,
+        page: 1,
+        total: 0,
+        hasMore: false,
+        tracks: [],
+      }),
+      searchLibrary: () => ({ total: 0, tracks: [] }),
+    });
+
+    const reqRes = await routes.request("/pair/request", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        clientId: "mac-1",
+        clientName: "MacBook Pro",
+        clientType: "desktop",
+      }),
+    });
+    expect(reqRes.status).toBe(200);
+    const reqJson = (await reqRes.json()) as { requestId: string; verifyCode?: string };
+    expect(reqJson.verifyCode).toBeUndefined();
+    expect(shownCode).toMatch(/^\d{6}$/);
+
+    const confirmRes = await routes.request("/pair/confirm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        requestId: reqJson.requestId,
+        code: shownCode,
+        clientId: "mac-1",
+        clientName: "MacBook Pro",
+        clientType: "desktop",
+      }),
+    });
+    expect(confirmRes.status).toBe(200);
+    const confirmJson = (await confirmRes.json()) as { status: string; token?: string };
+    expect(confirmJson.status).toBe("approved");
+    expect(confirmJson.token).toBeTruthy();
+    expect(closedIds).toContain(reqJson.requestId);
+  });
 });

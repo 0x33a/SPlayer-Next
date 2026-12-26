@@ -29,14 +29,15 @@ const pairRequestBodySchema = z.object({
 
 const pairConfirmBodySchema = z.union([
   z.object({
-    requestId: z.string().min(1).max(128),
-    clientId: z.string().min(1).max(128),
-  }),
-  z.object({
     code: z.string().min(6).max(6),
+    requestId: z.string().min(1).max(128).optional(),
     clientId: z.string().min(1).max(128),
     clientName: z.string().min(1).max(128),
     clientType: z.enum(["desktop", "web", "mobile"]),
+  }),
+  z.object({
+    requestId: z.string().min(1).max(128),
+    clientId: z.string().min(1).max(128),
   }),
 ]);
 
@@ -63,17 +64,18 @@ export const buildConnectRoutes = (deps: ConnectRoutesDeps): Hono => {
     if (!parsed.success) return c.json({ error: "invalid pair confirm" }, 400);
 
     const data = parsed.data;
-    if ("requestId" in data) {
-      const result = deps.auth.confirmPairRequest(data.requestId, data.clientId);
-      const status = result.status === "expired" ? 410 : result.status === "rejected" ? 403 : 200;
-      return c.json(result, status);
+    if ("code" in data) {
+      const result = deps.auth.confirmWithCode(data);
+      if (result.status === "locked") return c.json(result, 429);
+      if (result.status === "expired") return c.json(result, 410);
+      if (result.status === "invalid") return c.json(result, 401);
+      if (result.status === "rejected") return c.json(result, 403);
+      return c.json(result);
     }
 
-    const result = deps.auth.confirmWithCode(data);
-    if (result.status === "locked") return c.json(result, 429);
-    if (result.status === "expired") return c.json(result, 410);
-    if (result.status === "invalid") return c.json(result, 401);
-    return c.json(result);
+    const result = deps.auth.confirmPairRequest(data.requestId, data.clientId);
+    const status = result.status === "expired" ? 410 : result.status === "rejected" ? 403 : 200;
+    return c.json(result, status);
   });
 
   // 除 info 与配对接口外，其余业务接口全部要求 Bearer Token

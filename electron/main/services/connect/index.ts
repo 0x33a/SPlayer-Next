@@ -292,13 +292,22 @@ export const startConnectServer = (): Promise<ConnectServerStatus> =>
     });
   });
 
-/** 停止 Connect 服务与发现广播，并断开控制端连接 */
+/** 启动常驻局域网 mDNS 浏览扫描（独立于本机被控服务开关） */
+export const startConnectDiscovery = async (): Promise<void> => {
+  await discovery.start(runningServer !== null);
+  broadcast("connect:status", getConnectStatus());
+};
+
+/** 停止 Connect 服务与对外广播，但保持局域网常驻浏览扫描 */
 export const stopConnectServer = async (): Promise<void> => {
   await connectClient.disconnect();
-  discovery.stop();
+  discovery.setAdvertising(false);
   detachStateListeners();
   authManager.clearEphemeral();
-  if (!runningServer) return;
+  if (!runningServer) {
+    publishStatus();
+    return;
+  }
   const server = runningServer;
   const wss = runningWss;
   runningServer = null;
@@ -317,6 +326,12 @@ export const stopConnectServer = async (): Promise<void> => {
     });
     server.closeAllConnections?.();
   });
+};
+
+/** 应用退出时彻底关闭 Connect 服务端与常驻 mDNS 套接字 */
+export const shutdownConnect = async (): Promise<void> => {
+  await stopConnectServer();
+  discovery.stop();
 };
 
 /** 配置变更后重启 Connect 服务 */

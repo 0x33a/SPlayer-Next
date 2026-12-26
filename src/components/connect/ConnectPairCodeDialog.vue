@@ -17,9 +17,11 @@ const inputHost = ref("");
 const inputPort = ref("14560");
 const inputCode = ref("");
 const inputUri = ref("");
+const targetCode = ref("");
 const submitting = ref(false);
 const enabling = ref(false);
 const remainingSec = ref(0);
+const targetRemainingSec = ref(0);
 let tickTimer: number | null = null;
 
 /** 配对弹窗分段标签项 */
@@ -28,10 +30,21 @@ const tabs = computed(() => [
   { key: "enter", label: t("connect.pair.tabEnter") },
 ]);
 
+/** 弹窗标题：针对局域网设备握手时显示目标设备名 */
+const dialogTitle = computed(() =>
+  connect.pairingTarget
+    ? t("connect.pair.pairWithDeviceTitle", { name: connect.pairingTarget.name })
+    : t("connect.pair.dialogTitle"),
+);
+
 /** 仅保留最多 6 位数字配对码 */
 watch(inputCode, (value) => {
   const digits = value.replace(/\D/g, "").slice(0, 6);
   if (digits !== value) inputCode.value = digits;
+});
+watch(targetCode, (value) => {
+  const digits = value.replace(/\D/g, "").slice(0, 6);
+  if (digits !== value) targetCode.value = digits;
 });
 
 /** 二维码 SVG Data URL */
@@ -52,6 +65,8 @@ const qrDataUrl = computed(() => {
 const syncCountdown = (): void => {
   const expiresAt = connect.pairCodeInfo?.expiresAt ?? 0;
   remainingSec.value = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+  const targetExpiresAt = connect.pairingExpiresAt;
+  targetRemainingSec.value = Math.max(0, Math.ceil((targetExpiresAt - Date.now()) / 1000));
 };
 
 /** 刷新配对码 */
@@ -133,6 +148,45 @@ const submitCode = async (): Promise<void> => {
   }
 };
 
+/** 提交针对已发现设备的 6 位握手配对码 */
+const submitTargetCode = async (): Promise<void> => {
+  const code = targetCode.value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    toast.warning(t("connect.pair.invalidCodeOnly"));
+    return;
+  }
+  submitting.value = true;
+  try {
+    const res = await connect.submitTargetPairCode(code);
+    if (res.status === "approved") {
+      targetCode.value = "";
+    } else if (res.status === "locked") {
+      toast.error(t("connect.pair.locked"));
+    } else if (res.status === "rejected") {
+      toast.warning(t("connect.pair.rejected"));
+    } else if (res.status === "expired") {
+      toast.warning(t("connect.pair.expired"));
+    } else if (res.status === "invalid") {
+      toast.error(t("connect.pair.invalidRemaining", { count: res.remainingAttempts }));
+    } else {
+      toast.error(t("connect.pair.failed"));
+    }
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : t("connect.pair.failed"));
+  } finally {
+    submitting.value = false;
+  }
+};
+
+/** 重新向当前目标设备发送握手配对请求 */
+const resendTargetRequest = async (): Promise<void> => {
+  const device = connect.pairingTarget;
+  if (!device) return;
+  targetCode.value = "";
+  await connect.startPairingWithDevice(device);
+  syncCountdown();
+};
+
 watch(
   () => connect.pairCodeOpen,
   (open) => {
@@ -141,7 +195,7 @@ watch(
       if (tickTimer === null) {
         tickTimer = window.setInterval(syncCountdown, 1000);
       }
-      if (!connect.pairCodeInfo && connect.serverStatus.listening) {
+      if (!connect.pairingTarget && !connect.pairCodeInfo && connect.serverStatus.listening) {
         void regenerate();
       }
     } else {
@@ -149,7 +203,12 @@ watch(
         window.clearInterval(tickTimer);
         tickTimer = null;
       }
-      void connect.cancelPairCode();
+      targetCode.value = "";
+      if (connect.pairingTarget) {
+        connect.cancelTargetPairing();
+      } else {
+        void connect.cancelPairCode();
+      }
     }
   },
 );
@@ -160,8 +219,59 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <SDialog v-model:open="connect.pairCodeOpen" :title="t('connect.pair.dialogTitle')" width="420px">
-    <div class="flex flex-col gap-4">
+  <SDialog v-model:open="connect.pairCodeOpen" :title="dialogTitle" width="420px">
+    <!-- 面向已发现设备的握手 + 6 位配对码视图 -->
+    <div v-if="connect.pairingTarget" class="flex flex-col gap-3.5">
+      <div
+        class="flex flex-col gap-1 rounded-xl bg-on-surface/4 border border-solid border-outline-variant/15 px-4 py-3"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="truncate text-sm font-medium text-on-surface">
+            {{ connect.pairingTarget.name }}
+          </span>
+          <span class="shrink-0 text-xs text-on-surface-variant tabular-nums">
+            {{ connect.pairingTarget.host }}:{{ connect.pairingTarget.port }}
+          </span>
+        </div>
+        <div class="text-xs leading-relaxed text-on-surface-variant">
+          <template v-if="connect.pairingHandshakeState === 'sending'">
+            {{ t("connect.pair.handshakeSending") }}
+          </template>
+          <template v-else-if="connect.pairingHandshakeState === 'waiting'">
+            {{ t("connect.pair.handshakeWaiting", { seconds: targetRemainingSec }) }}
+          </template>
+          <template v-else-if="connect.pairingHandshakeState === 'rejected'">
+            {{ t("connect.pair.rejected") }}
+          </template>
+          <template v-else-if="connect.pairingHandshakeState === 'expired'">
+            {{ t("connect.pair.expired") }}
+          </template>
+          <template v-else-if="connect.pairingHandshakeState === 'error'">
+            {{ connect.pairingError || t("connect.pair.failed") }}
+          </template>
+        </div>
+      </div>
+
+      <p class="m-0 text-xs leading-relaxed text-on-surface-variant">
+        {{ t("connect.pair.handshakeGuide") }}
+      </p>
+
+      <SFormItem :label="t('connect.pair.codeLabel')">
+        <SInput v-model="targetCode" clearable placeholder="000000" />
+      </SFormItem>
+
+      <div class="flex gap-2.5 pt-1">
+        <SButton class="flex-1" variant="secondary" @click="resendTargetRequest">
+          <template #icon><IconLucideRefreshCw /></template>
+          {{ t("connect.pair.resendRequest") }}
+        </SButton>
+        <SButton class="flex-1" type="primary" :loading="submitting" @click="submitTargetCode">
+          {{ t("connect.pair.confirm") }}
+        </SButton>
+      </div>
+    </div>
+
+    <div v-else class="flex flex-col gap-4">
       <STabs v-model="activeTab" :tabs="tabs" type="segment" />
 
       <!-- 展示本机配对码与二维码 -->
