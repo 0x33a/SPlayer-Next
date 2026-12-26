@@ -55,27 +55,38 @@ const openPairCode = async (): Promise<void> => {
   >
     <span
       class="size-2 shrink-0 rounded-full"
-      :class="status.listening ? 'bg-green-500' : 'bg-red-500'"
+      :class="
+        status.listening ? 'bg-green-500' : status.error ? 'bg-red-500' : 'bg-on-surface-variant/40'
+      "
     />
     <span class="shrink-0 text-sm text-on-surface-variant">
       {{ status.listening ? t("settings.connect.running") : t("settings.connect.stopped") }}
     </span>
-    <span v-if="status.listening" class="shrink-0 text-xs text-on-surface-variant/75 tabular-nums">
+    <span
+      v-if="status.listening && status.connectedClients > 0"
+      class="shrink-0 text-xs text-on-surface-variant/75 tabular-nums"
+    >
       {{ t("settings.connect.clients", { count: status.connectedClients }) }}
     </span>
     <div
-      class="min-w-0 flex-1 truncate rounded-lg bg-on-surface/5 px-3 py-2 text-sm text-on-surface-variant tabular-nums"
+      class="min-w-0 flex-1 truncate rounded-lg bg-on-surface/5 px-3 py-2 font-mono text-sm text-on-surface-variant tabular-nums"
     >
       {{ address }}
     </div>
-    <SButton variant="ghost" circle size="small" @click="copy(address)">
+    <SButton
+      variant="ghost"
+      circle
+      size="small"
+      :disabled="!status.listening"
+      @click="copy(address)"
+    >
       <template #icon><IconLucideCopy /></template>
     </SButton>
     <SButton
+      v-if="status.listening"
       type="primary"
       variant="secondary"
       size="small"
-      :disabled="!status.listening"
       @click="openPairCode"
     >
       <template #icon><IconLucideQrCode /></template>

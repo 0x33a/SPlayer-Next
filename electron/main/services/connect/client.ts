@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { Dispatcher } from "undici";
 import WebSocket from "ws";
+import { parseConnectHost } from "@shared/utils/connectHost";
 import type {
   ConnectClientState,
   ConnectCommandPayload,
@@ -27,6 +29,35 @@ interface PendingCommand {
   timer: NodeJS.Timeout;
 }
 
+/**
+ * 将底层 HTTP / WebSocket 连接错误映射为结构化错误标识，供渲染层做本地化提示
+ * @param target - 目标主机与端口标签（如 192.168.1.2:14560）
+ * @param error - 原始异常对象
+ * @returns 结构化错误标识字符串
+ */
+export const describeConnectNetworkError = (target: string, error: unknown): string => {
+  if (error instanceof Error && error.name === "AbortError") {
+    return `CONNECT_ERR:TIMEOUT:${target}`;
+  }
+  const cause = error instanceof Error ? error.cause : undefined;
+  const errObj = (cause instanceof Error ? cause : error) as NodeJS.ErrnoException | undefined;
+  const code = errObj?.code;
+  if (code === "ECONNREFUSED") {
+    return `CONNECT_ERR:REFUSED:${target}`;
+  }
+  if (code === "EHOSTUNREACH" || code === "ENETUNREACH" || code === "EPERM" || code === "EACCES") {
+    return `CONNECT_ERR:UNREACHABLE:${target}:${code}`;
+  }
+  if (code === "ENOTFOUND") {
+    return `CONNECT_ERR:NOT_FOUND:${target}`;
+  }
+  if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    return `CONNECT_ERR:TIMEOUT:${target}`;
+  }
+  const detail = code || errObj?.message || String(error);
+  return `CONNECT_ERR:NETWORK:${target}:${detail}`;
+};
+
 /** 创建 Connect 控制端客户端（运行于主进程，避免 Token 暴露给渲染层） */
 export const createConnectClient = (options: {
   auth: ConnectAuthManager;
@@ -41,6 +72,7 @@ export const createConnectClient = (options: {
   let reconnectAttempts = 0;
   let manualDisconnect = false;
   let lastStateSeq = -1;
+  let directDispatcher: Dispatcher | null = null;
   const pingSentAt = new Map<string, number>();
   const pendingCommands = new Map<string, PendingCommand>();
 
@@ -79,9 +111,13 @@ export const createConnectClient = (options: {
   };
 
   /** 构建基础 HTTP 地址 */
-  const baseUrl = (host: string, port: number): string => `http://${host}:${port}/connect/v1`;
+  const baseUrl = (host: string, port: number): string => {
+    const normalized = parseConnectHost(host);
+    if (!normalized) throw new Error(`CONNECT_ERR:INVALID_HOST:${host}`);
+    return `http://${normalized.host}:${port}/connect/v1`;
+  };
 
-  /** 发起带超时的 JSON HTTP 请求 */
+  /** 发起带超时的局域网直连 JSON HTTP 请求，避免受全局手动代理影响 */
   const requestJson = async <T>(
     url: string,
     init: RequestInit = {},
@@ -90,12 +126,33 @@ export const createConnectClient = (options: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HTTP_TIMEOUT_MS);
     try {
+      const { fetch: undiciFetch, Agent } = await import("undici");
+      directDispatcher ??= new Agent();
       const headers = new Headers(init.headers);
       if (init.body && !headers.has("content-type")) {
         headers.set("content-type", "application/json");
       }
       if (token) headers.set("authorization", `Bearer ${token}`);
-      const res = await fetch(url, { ...init, headers, signal: controller.signal });
+      let res: Awaited<ReturnType<typeof undiciFetch>>;
+      try {
+        res = await undiciFetch(url, {
+          ...(init as Parameters<typeof undiciFetch>[1]),
+          headers,
+          signal: controller.signal,
+          dispatcher: directDispatcher,
+        });
+      } catch (error) {
+        const hostLabel = (() => {
+          try {
+            return new URL(url).host;
+          } catch {
+            return url;
+          }
+        })();
+        const tokenErr = describeConnectNetworkError(hostLabel, error);
+        connectLog.warn(`Connect HTTP 请求失败: ${url} (${tokenErr})`);
+        throw new Error(tokenErr);
+      }
       const data = (await res.json().catch(() => null)) as T | { error?: string } | null;
       if (!res.ok) {
         const isPairStatus =
@@ -144,9 +201,12 @@ export const createConnectClient = (options: {
     token: string,
   ): Promise<ConnectClientState> =>
     new Promise((resolve, reject) => {
-      const socket = new WebSocket(`ws://${device.host}:${device.port}/connect/ws`);
+      const normalizedHost = parseConnectHost(device.host)?.host ?? device.host;
+      const targetLabel = `${normalizedHost}:${device.port}`;
+      const socket = new WebSocket(`ws://${normalizedHost}:${device.port}/connect/ws`);
       ws = socket;
       let settled = false;
+      let lastSocketError: string | null = null;
 
       const finishReject = (error: string): void => {
         if (settled) return;
@@ -161,7 +221,7 @@ export const createConnectClient = (options: {
       };
 
       const authTimer = setTimeout(() => {
-        finishReject("Connection authentication timed out");
+        finishReject(`CONNECT_ERR:TIMEOUT:${targetLabel}`);
       }, 6_000);
 
       socket.on("open", () => {
@@ -266,8 +326,9 @@ export const createConnectClient = (options: {
         const reasonText = reason?.toString() || `Disconnected (${code})`;
         if (!settled) {
           settled = true;
-          setState({ phase: "disconnected", target: null, error: reasonText });
-          reject(new Error(reasonText));
+          const failure = lastSocketError || reasonText;
+          setState({ phase: "disconnected", target: null, error: failure });
+          reject(new Error(failure));
           return;
         }
         if (manualDisconnect || code === 4001) {
@@ -302,7 +363,8 @@ export const createConnectClient = (options: {
       });
 
       socket.on("error", (err) => {
-        connectLog.warn("Connect WS 客户端错误:", err.message);
+        lastSocketError = describeConnectNetworkError(targetLabel, err);
+        connectLog.warn(`Connect WS 客户端错误 (${targetLabel}):`, err.message);
       });
     });
 
@@ -416,9 +478,13 @@ export const createConnectClient = (options: {
   const pairWithCode = async (
     input: ConnectPairWithCodeInput,
   ): Promise<ConnectPairConfirmResponse> => {
+    const normalized = parseConnectHost(input.host);
+    if (!normalized) throw new Error(`CONNECT_ERR:INVALID_HOST:${input.host}`);
+    const host = normalized.host;
+    const port = normalized.port ?? input.port;
     const self = options.getSelfIdentity();
     const res = await requestJson<ConnectPairConfirmResponse>(
-      `${baseUrl(input.host, input.port)}/pair/confirm`,
+      `${baseUrl(host, port)}/pair/confirm`,
       {
         method: "POST",
         body: JSON.stringify({
@@ -434,8 +500,8 @@ export const createConnectClient = (options: {
       options.auth.saveOutgoingToken({
         deviceId: res.device.id,
         deviceName: res.device.name,
-        host: input.host,
-        port: input.port,
+        host,
+        port,
         token: res.token,
         pairedAt: Date.now(),
       });

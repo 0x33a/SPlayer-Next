@@ -414,8 +414,7 @@ export const useConnectStore = defineStore("connect", () => {
           if (token !== pairingAttemptToken) return;
           stopPairPolling();
           pairingHandshakeState.value = "error";
-          pairingError.value =
-            error instanceof Error ? error.message : i18n.global.t("connect.pair.failed");
+          pairingError.value = formatConnectError(error, i18n.global.t("connect.pair.failed"));
         }
       };
 
@@ -424,8 +423,7 @@ export const useConnectStore = defineStore("connect", () => {
       if (token !== pairingAttemptToken) return;
       stopPairPolling();
       pairingHandshakeState.value = "error";
-      pairingError.value =
-        error instanceof Error ? error.message : i18n.global.t("connect.pair.failed");
+      pairingError.value = formatConnectError(error, i18n.global.t("connect.pair.failed"));
     }
   };
 
@@ -506,7 +504,7 @@ export const useConnectStore = defineStore("connect", () => {
     } catch (error) {
       const wasRemote = isRemotePlaybackActive();
       const prevPlaying = !wasRemote && status.isPlaying;
-      toast.error(error instanceof Error ? error.message : i18n.global.t("connect.connectFailed"));
+      toast.error(formatConnectError(error, i18n.global.t("connect.connectFailed")));
       if (prevPlaying) {
         status.state = "playing";
       }
@@ -544,6 +542,49 @@ export const useConnectStore = defineStore("connect", () => {
       toast.error(status.error?.message || i18n.global.t("connect.enableFailed"));
     }
     return false;
+  };
+
+  /**
+   * 格式化主进程返回的 Connect 错误信息，剥离 IPC 包装前缀并本地化网络错误标识
+   * @param error - 捕获到的异常对象
+   * @param fallback - 默认兜底文案
+   * @returns 适合直接展示给用户的错误文本
+   */
+  const formatConnectError = (error: unknown, fallback: string): string => {
+    if (!(error instanceof Error)) return fallback;
+    const raw = error.message.replace(
+      /^Error invoking remote method '[^']+':\s*(?:[A-Za-z]*Error:\s*)?/,
+      "",
+    );
+    if (!raw.startsWith("CONNECT_ERR:")) return raw || fallback;
+    const rest = raw.slice("CONNECT_ERR:".length);
+    const kindSep = rest.indexOf(":");
+    if (kindSep < 0) return raw;
+    const kind = rest.slice(0, kindSep);
+    const payload = rest.slice(kindSep + 1);
+    if (kind === "TIMEOUT") {
+      return i18n.global.t("connect.errors.timeout", { target: payload });
+    }
+    if (kind === "REFUSED") {
+      return i18n.global.t("connect.errors.refused", { target: payload });
+    }
+    if (kind === "NOT_FOUND") {
+      return i18n.global.t("connect.errors.notFound", { target: payload });
+    }
+    if (kind === "INVALID_HOST") {
+      return i18n.global.t("connect.errors.invalidHost", { target: payload });
+    }
+    if (kind === "UNREACHABLE" || kind === "NETWORK") {
+      // 从末尾拆分，避免破坏 IPv6 目标地址中的冒号
+      const detailSep = payload.lastIndexOf(":");
+      const target = detailSep > 0 ? payload.slice(0, detailSep) : payload;
+      const detail = detailSep > 0 ? payload.slice(detailSep + 1) : "";
+      return i18n.global.t(
+        kind === "UNREACHABLE" ? "connect.errors.unreachable" : "connect.errors.network",
+        { target, detail },
+      );
+    }
+    return raw;
   };
 
   /** 向当前远端设备发送指令 */
@@ -586,6 +627,7 @@ export const useConnectStore = defineStore("connect", () => {
     submitTargetPairCode,
     cancelTargetPairing,
     stopPairPolling,
+    formatConnectError,
     connectToDevice,
     disconnect,
     sendCommand,

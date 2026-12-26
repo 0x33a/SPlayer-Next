@@ -2132,21 +2132,21 @@
       "noTrustedDevices": "暂无已信任设备",
       "online": "在线",
       "lastSeen": "最近活跃：{time}",
-      "revoke": "吊销",
-      "revoked": "已吊销 {name}"
+      "revoke": "移除设备",
+      "revoked": "已移除 {name}"
     },
     "connectEnabled": {
-      "label": "启用局域网遥控与接力",
-      "description": "允许同一局域网内的其他桌面端 SPlayer 发现、配对并双向遥控或接力播放"
+      "label": "启用 SPlayer Connect",
+      "description": "允许局域网内其他 SPlayer 设备发现本机，用于跨设备控制与接力播放"
     },
     "connectDeviceName": {
       "label": "设备显示名称",
-      "description": "留空时默认使用当前计算机主机名",
-      "placeholder": "留空使用主机名"
+      "description": "向局域网其他设备展示的名称",
+      "placeholder": "默认使用计算机名"
     },
     "connectPort": {
       "label": "监听端口",
-      "description": "独立于外部 API 与 MCP 的局域网 HTTP/WebSocket 端口"
+      "description": "局域网设备连接使用的端口（1024–65535）"
     },
     "externalApi": {
       "restart": "重启服务",
@@ -2682,9 +2682,9 @@
     "enabledSuccess": "已启用 SPlayer Connect 服务",
     "enableFailed": "启用 SPlayer Connect 服务失败",
     "serviceOffTitle": "尚未启用 SPlayer Connect",
-    "serviceOffDesc": "开启后可生成本机配对码与二维码，并允许局域网内其他 SPlayer 设备发现本机",
-    "popoverServiceOff": "本机服务未启用，其他设备暂无法发现本机",
-    "noDevices": "未在局域网内发现其他 SPlayer 设备",
+    "serviceOffDesc": "开启后可生成配对码，并允许局域网内其他设备发现本机",
+    "popoverServiceOff": "本机服务未开启，其他设备无法发现本机",
+    "noDevices": "未发现局域网内的其他设备",
     "paired": "已配对",
     "unpaired": "未配对",
     "online": "在线",
@@ -2695,8 +2695,8 @@
     "reverseUnavailable": "{name} 未开启 Connect 服务或地址未知，无法反转连接",
     "bannerControlledBy": "正由 {name} 控制本机",
     "reconnecting": "正在重连",
-    "disconnect": "断开",
-    "modeControl": "仅遥控",
+    "disconnect": "断开连接",
+    "modeControl": "遥控播放",
     "modeTransfer": "接力播放",
     "bannerPlayingOn": "正在通过 {name} 播放",
     "bannerReconnecting": "正在重新连接 {name}",
@@ -2705,13 +2705,13 @@
     "transferFailed": "接力失败，已保留本机播放",
     "connectFailed": "连接设备失败",
     "commandFailed": "远端控制指令执行失败",
-    "disconnectedUnexpected": "远端设备已断开，已安全退回暂停态",
+    "disconnectedUnexpected": "远端设备已断开，已暂停播放",
     "pair": {
       "showCode": "配对码",
       "dialogTitle": "设备配对",
       "tabShow": "展示配对码",
       "tabEnter": "输入配对码",
-      "regenerate": "重新生成",
+      "regenerate": "刷新配对码",
       "expiresIn": "{seconds} 秒后过期",
       "expired": "配对码已过期",
       "locked": "连续错误次数过多，配对码已失效",
@@ -2723,19 +2723,17 @@
       "handshakeSending": "正在向对方发送配对请求…",
       "handshakeWaiting": "已发送配对请求，等待对方批准（{seconds} 秒后过期）",
       "handshakeWaitingShort": "等待对方批准",
-      "handshakeGuide": "对方弹窗点击「允许」即可直接批准配对，或在下方输入对方弹窗显示的 6 位配对码完成配对",
+      "handshakeGuide": "在对方设备点击「允许」，或输入对方显示的 6 位配对码",
       "resendRequest": "重新发送请求",
-      "uriLabel": "粘贴配对链接（可选）",
+      "uriLabel": "配对链接（可选）",
       "hostLabel": "主机地址",
       "portLabel": "端口",
       "codeLabel": "6 位配对码",
       "confirm": "确认配对",
       "incomingTitle": "配对请求",
-      "incomingDesc": "{name} 请求与本机配对，请核对下方 6 位确认码",
+      "incomingDesc": "{name} 请求配对，可直接允许或在对方设备输入下方配对码",
       "allow": "允许",
       "reject": "拒绝",
-      "waitingApproval": "等待对方确认，核对码：{code}",
-      "codeHint": "核对码 {code}",
       "success": "已与 {name} 配对",
       "rejected": "对方已拒绝配对请求",
       "failed": "配对失败"
@@ -2748,6 +2746,14 @@
       "failed": "目标设备解析或播放失败",
       "skipped": "已跳过「{title}」：{reason}",
       "notice": "无法播放「{title}」：{reason}"
+    },
+    "errors": {
+      "timeout": "连接 {target} 超时，请确认对方设备在线且处于同一局域网",
+      "refused": "无法连接到 {target}，请确认对方已启用 SPlayer Connect 且端口正确",
+      "unreachable": "无法访问局域网设备 {target}（{detail}），请检查网络连接与系统「本地网络」权限",
+      "notFound": "无法解析主机地址 {target}，请检查输入是否正确",
+      "invalidHost": "主机地址无效：{target}",
+      "network": "无法连接到 {target}（{detail}）"
     }
   }
 }

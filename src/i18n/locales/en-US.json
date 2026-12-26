@@ -2132,21 +2132,21 @@
       "noTrustedDevices": "No trusted devices yet",
       "online": "Online",
       "lastSeen": "Last seen: {time}",
-      "revoke": "Revoke",
-      "revoked": "Revoked {name}"
+      "revoke": "Remove",
+      "revoked": "Removed {name}"
     },
     "connectEnabled": {
-      "label": "Enable LAN Connect",
-      "description": "Allow other SPlayer desktop clients on your LAN to discover, pair, remote-control, and hand off playback"
+      "label": "Enable SPlayer Connect",
+      "description": "Allow other SPlayer devices on your LAN to discover and control this device"
     },
     "connectDeviceName": {
       "label": "Device name",
-      "description": "Leave empty to use the system hostname",
-      "placeholder": "Use system hostname"
+      "description": "Name shown to other devices on your LAN",
+      "placeholder": "System hostname"
     },
     "connectPort": {
       "label": "Listen port",
-      "description": "Dedicated LAN HTTP/WebSocket port isolated from External API and MCP"
+      "description": "Port for LAN device connections (1024–65535)"
     },
     "externalApi": {
       "restart": "Restart server",
@@ -2682,9 +2682,9 @@
     "enabledSuccess": "SPlayer Connect service enabled",
     "enableFailed": "Failed to enable SPlayer Connect service",
     "serviceOffTitle": "SPlayer Connect is disabled",
-    "serviceOffDesc": "Enable it to generate a pairing code and QR code, and let other SPlayer devices on your LAN discover this device",
-    "popoverServiceOff": "Local service is off — other devices cannot discover this device",
-    "noDevices": "No other SPlayer devices found on your LAN",
+    "serviceOffDesc": "Enable to generate a pairing code and let other LAN devices discover this device",
+    "popoverServiceOff": "Local service is off; other devices cannot discover this device",
+    "noDevices": "No other devices found on your LAN",
     "paired": "Paired",
     "unpaired": "Not paired",
     "online": "Online",
@@ -2696,7 +2696,7 @@
     "bannerControlledBy": "Controlled by {name}",
     "reconnecting": "Reconnecting",
     "disconnect": "Disconnect",
-    "modeControl": "Control only",
+    "modeControl": "Control",
     "modeTransfer": "Transfer",
     "bannerPlayingOn": "Playing on {name}",
     "bannerReconnecting": "Reconnecting to {name}",
@@ -2705,13 +2705,13 @@
     "transferFailed": "Transfer failed, keeping local playback",
     "connectFailed": "Failed to connect to device",
     "commandFailed": "Remote command failed",
-    "disconnectedUnexpected": "Remote device disconnected, paused safely",
+    "disconnectedUnexpected": "Remote device disconnected; playback paused",
     "pair": {
       "showCode": "Pair code",
       "dialogTitle": "Device pairing",
       "tabShow": "Show code",
       "tabEnter": "Enter code",
-      "regenerate": "Regenerate",
+      "regenerate": "Refresh code",
       "expiresIn": "Expires in {seconds}s",
       "expired": "Pairing code expired",
       "locked": "Too many failed attempts, code invalidated",
@@ -2723,19 +2723,17 @@
       "handshakeSending": "Sending pairing request…",
       "handshakeWaiting": "Pairing request sent, waiting for approval ({seconds}s left)",
       "handshakeWaitingShort": "Waiting for approval",
-      "handshakeGuide": "The peer can click Allow to approve directly, or enter the 6-digit code shown on the peer dialog below",
+      "handshakeGuide": "Click Allow on the other device, or enter the 6-digit code shown there",
       "resendRequest": "Resend request",
-      "uriLabel": "Paste pairing link (optional)",
+      "uriLabel": "Pairing link (optional)",
       "hostLabel": "Host",
       "portLabel": "Port",
       "codeLabel": "6-digit code",
       "confirm": "Pair",
       "incomingTitle": "Pairing request",
-      "incomingDesc": "{name} wants to pair with this device. Verify the 6-digit code below",
+      "incomingDesc": "{name} wants to pair. Click Allow or enter this code on the other device",
       "allow": "Allow",
       "reject": "Reject",
-      "waitingApproval": "Waiting for approval, verify code: {code}",
-      "codeHint": "Code {code}",
       "success": "Paired with {name}",
       "rejected": "Pairing request was rejected",
       "failed": "Pairing failed"
@@ -2748,6 +2746,14 @@
       "failed": "Target device failed to resolve or play track",
       "skipped": "Skipped \"{title}\": {reason}",
       "notice": "Cannot play \"{title}\": {reason}"
+    },
+    "errors": {
+      "timeout": "Connection to {target} timed out. Check that the device is online on the same LAN",
+      "refused": "Connection refused by {target}. Check that SPlayer Connect is enabled and the port is correct",
+      "unreachable": "Cannot reach local device {target} ({detail}). Check network connectivity and Local Network permission",
+      "notFound": "Cannot resolve host {target}. Check the host address",
+      "invalidHost": "Invalid host address: {target}",
+      "network": "Failed to connect to {target} ({detail})"
     }
   }
 }

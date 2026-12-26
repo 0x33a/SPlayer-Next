@@ -27,7 +27,7 @@ const revoke = async (deviceId: string, name: string): Promise<void> => {
 </script>
 
 <template>
-  <div class="flex flex-col gap-2">
+  <div>
     <div
       v-if="connect.trustedDevices.length === 0"
       class="rounded-xl bg-on-surface/4 px-4 py-3 text-sm text-on-surface-variant"
@@ -35,32 +35,42 @@ const revoke = async (deviceId: string, name: string): Promise<void> => {
       {{ t("settings.connect.noTrustedDevices") }}
     </div>
     <div
-      v-for="device in connect.trustedDevices"
-      :key="device.id"
-      class="flex items-center gap-3 rounded-xl bg-surface-panel border border-solid border-outline-variant/15 px-3.5 py-2.5"
+      v-else
+      class="rounded-xl bg-surface-panel border border-solid border-outline-variant/15 divide-y divide-outline-variant/10 overflow-hidden"
     >
-      <IconLucideSmartphone
-        v-if="device.type === 'mobile'"
-        class="size-4 shrink-0 text-on-surface-variant"
-      />
-      <IconLucideLaptop v-else class="size-4 shrink-0 text-on-surface-variant" />
-      <div class="min-w-0 flex-1">
-        <div class="flex items-center gap-2">
-          <span class="truncate text-sm font-medium">{{ device.name }}</span>
-          <span
-            v-if="device.online"
-            class="size-2 shrink-0 rounded-full bg-green-500"
-            :title="t('settings.connect.online')"
-          />
+      <div
+        v-for="device in connect.trustedDevices"
+        :key="device.id"
+        class="flex items-center gap-3 px-3.5 py-2.5"
+      >
+        <IconLucideSmartphone
+          v-if="device.type === 'mobile'"
+          class="size-4 shrink-0 text-on-surface-variant"
+        />
+        <IconLucideLaptop v-else class="size-4 shrink-0 text-on-surface-variant" />
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-2">
+            <span class="truncate text-sm font-medium">{{ device.name }}</span>
+            <span
+              v-if="device.online"
+              class="size-2 shrink-0 rounded-full bg-green-500"
+              :title="t('settings.connect.online')"
+            />
+          </div>
+          <div class="truncate text-xs text-on-surface-variant/75 tabular-nums">
+            {{ t("settings.connect.lastSeen", { time: formatTime(device.lastSeenAt) }) }}
+          </div>
         </div>
-        <div class="truncate text-xs text-on-surface-variant/75 tabular-nums">
-          {{ t("settings.connect.lastSeen", { time: formatTime(device.lastSeenAt) }) }}
-        </div>
+        <SButton
+          variant="ghost"
+          size="small"
+          class="text-on-surface-variant hover:!text-error"
+          @click="revoke(device.id, device.name)"
+        >
+          <template #icon><IconLucideTrash2 /></template>
+          {{ t("settings.connect.revoke") }}
+        </SButton>
       </div>
-      <SButton variant="ghost" size="small" @click="revoke(device.id, device.name)">
-        <template #icon><IconLucideTrash2 /></template>
-        {{ t("settings.connect.revoke") }}
-      </SButton>
     </div>
   </div>
 </template>

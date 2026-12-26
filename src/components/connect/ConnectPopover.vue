@@ -279,7 +279,7 @@ const enableService = async (): Promise<void> => {
         <div
           v-for="device in otherDevices"
           :key="device.id"
-          class="rounded-lg px-2.5 py-2 transition-colors hover:bg-on-surface/5"
+          class="rounded-lg overflow-hidden px-2.5 py-2 transition-colors hover:bg-on-surface/5"
           :class="device.paired && device.online === false ? 'opacity-65' : undefined"
         >
           <button
@@ -300,16 +300,22 @@ const enableService = async (): Promise<void> => {
             </div>
             <div class="min-w-0 flex-1">
               <div class="truncate text-sm font-medium">{{ device.name }}</div>
-              <div class="truncate text-xs text-on-surface-variant/75 tabular-nums">
-                {{ device.host }}:{{ device.port }} ·
-                {{
-                  device.paired
-                    ? `${t("connect.paired")} · ${device.online === false ? t("connect.offline") : t("connect.online")}`
-                    : connect.pairingDeviceId === device.id &&
-                        connect.pairingHandshakeState === "waiting"
-                      ? t("connect.pair.handshakeWaitingShort")
-                      : t("connect.unpaired")
-                }}
+              <div
+                class="flex items-center justify-between gap-2 text-xs text-on-surface-variant/75"
+              >
+                <span class="truncate font-mono tabular-nums">
+                  {{ device.host }}:{{ device.port }}
+                </span>
+                <span class="shrink-0">
+                  {{
+                    device.paired
+                      ? `${t("connect.paired")} · ${device.online === false ? t("connect.offline") : t("connect.online")}`
+                      : connect.pairingDeviceId === device.id &&
+                          connect.pairingHandshakeState === "waiting"
+                        ? t("connect.pair.handshakeWaitingShort")
+                        : t("connect.unpaired")
+                  }}
+                </span>
               </div>
             </div>
           </button>
