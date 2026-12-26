@@ -3,6 +3,7 @@ import type { WSContext } from "hono/ws";
 import {
   CONNECT_MAX_QUEUE_LENGTH,
   CONNECT_WS_AUTH_TIMEOUT_MS,
+  CONNECT_WS_CLOSE_BUSY,
   CONNECT_WS_CLOSE_UNAUTHORIZED,
   type ConnectConnectedController,
   type ConnectDeviceInfo,
@@ -180,6 +181,8 @@ export interface ConnectWsHubDeps {
   getSelfInfo: () => ConnectDeviceInfo;
   buildStateSnapshot: () => ConnectStateSnapshot;
   getStreamingServers: () => ReadonlyArray<{ id: string; url: string; mediaRevision?: number }>;
+  /** 校验是否允许接受来自指定设备的入站控制会话（用于防止互控环路） */
+  canAcceptController?: (deviceId: string) => { ok: boolean; error?: string };
   onClientsChanged?: () => void;
 }
 
@@ -547,6 +550,16 @@ export const createConnectWsHub = (
           cleanup(ws);
           try {
             ws.close(CONNECT_WS_CLOSE_UNAUTHORIZED, "invalid token");
+          } catch {}
+          return;
+        }
+        const acceptCheck = deps.canAcceptController?.(trusted.id);
+        if (acceptCheck && !acceptCheck.ok) {
+          const reason = acceptCheck.error || "device busy";
+          send(ws, { type: "authError", error: reason });
+          cleanup(ws);
+          try {
+            ws.close(CONNECT_WS_CLOSE_BUSY, reason);
           } catch {}
           return;
         }

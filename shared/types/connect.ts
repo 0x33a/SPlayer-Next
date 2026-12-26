@@ -26,6 +26,9 @@ export const CONNECT_WS_AUTH_TIMEOUT_MS = 5_000;
 /** WebSocket 认证失败或超时关闭码 */
 export const CONNECT_WS_CLOSE_UNAUTHORIZED = 4001;
 
+/** WebSocket 对端正在控制其他设备时拒绝入站连接的关闭码 */
+export const CONNECT_WS_CLOSE_BUSY = 4002;
+
 /** Connect 设备类型 */
 export type ConnectDeviceType = "desktop" | "web" | "mobile";
 

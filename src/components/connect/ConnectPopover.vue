@@ -25,6 +25,12 @@ const settingsDialog = useSettingsDialog();
 const open = ref(false);
 const refreshing = ref(false);
 const enabling = ref(false);
+const confirmingReverseId = ref<string | null>(null);
+const reversingId = ref<string | null>(null);
+
+/** 原位反转确认自动复原时间（毫秒） */
+const REVERSE_CONFIRM_TIMEOUT_MS = 6000;
+let reverseConfirmTimer: number | null = null;
 
 const buttonType = computed<"default" | "cover" | "primary">(() =>
   connect.isRemote ? "primary" : "default",
@@ -47,20 +53,68 @@ const otherDevices = computed(() => {
   return connect.discoveredDevices.filter((device) => !hiddenIds.has(device.id));
 });
 
-/** 反转连接并关闭浮层 */
-const onReverseConnect = (ctrl: (typeof connect.incomingControllers)[number]): void => {
-  void connect.reverseConnect(ctrl).then((ok) => {
+/** 清理反转连接原位确认状态与自动复原计时器 */
+const clearReverseConfirm = (): void => {
+  if (reverseConfirmTimer !== null) {
+    window.clearTimeout(reverseConfirmTimer);
+    reverseConfirmTimer = null;
+  }
+  confirmingReverseId.value = null;
+};
+
+/**
+ * 进入原位确认反转连接状态，超时后自动复原
+ * @param deviceId - 待反转的控制端设备 ID
+ */
+const requestReverseConfirm = (deviceId: string): void => {
+  clearReverseConfirm();
+  confirmingReverseId.value = deviceId;
+  reverseConfirmTimer = window.setTimeout(() => {
+    reverseConfirmTimer = null;
+    confirmingReverseId.value = null;
+  }, REVERSE_CONFIRM_TIMEOUT_MS);
+};
+
+/**
+ * 确认执行反转连接并在成功后关闭浮层
+ * @param ctrl - 当前控制本机的设备信息
+ */
+const onReverseConnect = async (
+  ctrl: (typeof connect.incomingControllers)[number],
+): Promise<void> => {
+  if (reversingId.value) return;
+  reversingId.value = ctrl.id;
+  try {
+    const ok = await connect.reverseConnect(ctrl);
     if (ok) open.value = false;
-  });
+  } finally {
+    reversingId.value = null;
+    clearReverseConfirm();
+  }
 };
 
 /** 强制刷新动画最短展示时长（毫秒），避免瞬时结束缺少反馈 */
 const MIN_REFRESH_SPIN_MS = 1800;
 
-/** 打开弹窗时执行静默扫描，不清空旧列表也不转刷新图标 */
+/** 打开弹窗时执行静默扫描，关闭时复原原位确认状态 */
 watch(open, (value) => {
   if (value) void connect.refreshDiscovery(false);
+  else clearReverseConfirm();
 });
+
+watch(
+  () => connect.incomingControllers.map((item) => item.id).join(","),
+  () => {
+    if (
+      confirmingReverseId.value &&
+      !connect.incomingControllers.some((item) => item.id === confirmingReverseId.value)
+    ) {
+      clearReverseConfirm();
+    }
+  },
+);
+
+onBeforeUnmount(clearReverseConfirm);
 
 /** 点击刷新按钮执行强制刷新，持续旋转图标给予扫描反馈 */
 const forceRefresh = async (): Promise<void> => {
@@ -250,14 +304,40 @@ const enableService = async (): Promise<void> => {
           </div>
         </div>
         <div class="flex items-center gap-1.5 pl-6">
-          <SButton type="primary" variant="secondary" size="small" @click="onReverseConnect(ctrl)">
-            <template #icon><IconLucideArrowLeftRight /></template>
-            {{ t("connect.reverseConnect") }}
-          </SButton>
-          <SButton variant="ghost" size="small" @click="connect.releaseController(ctrl.id)">
-            <template #icon><IconLucideUnplug /></template>
-            {{ t("connect.disconnect") }}
-          </SButton>
+          <template v-if="confirmingReverseId === ctrl.id">
+            <SButton
+              type="primary"
+              size="small"
+              :loading="reversingId === ctrl.id"
+              @click="onReverseConnect(ctrl)"
+            >
+              <template #icon><IconLucideArrowLeftRight /></template>
+              {{ t("connect.confirmReverse") }}
+            </SButton>
+            <SButton
+              variant="ghost"
+              size="small"
+              :disabled="reversingId === ctrl.id"
+              @click="clearReverseConfirm"
+            >
+              {{ t("connect.cancelReverse") }}
+            </SButton>
+          </template>
+          <template v-else>
+            <SButton
+              type="primary"
+              variant="secondary"
+              size="small"
+              @click="requestReverseConfirm(ctrl.id)"
+            >
+              <template #icon><IconLucideArrowLeftRight /></template>
+              {{ t("connect.reverseConnect") }}
+            </SButton>
+            <SButton variant="ghost" size="small" @click="connect.releaseController(ctrl.id)">
+              <template #icon><IconLucideUnplug /></template>
+              {{ t("connect.disconnect") }}
+            </SButton>
+          </template>
         </div>
       </div>
 

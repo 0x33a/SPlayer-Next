@@ -2695,6 +2695,8 @@
     "activeRemote": "Controlling playback",
     "controlledByLabel": "Controlling this device",
     "reverseConnect": "Reverse connect",
+    "confirmReverse": "Confirm reverse",
+    "cancelReverse": "Cancel",
     "reverseUnavailable": "{name} does not have Connect service enabled or its address is unknown",
     "bannerControlledBy": "Controlled by {name}",
     "reconnecting": "Reconnecting",
@@ -2751,6 +2753,7 @@
       "notice": "Cannot play \"{title}\": {reason}"
     },
     "errors": {
+      "busy": "{name} is currently controlling another device. Disconnect or use Reverse connect first",
       "timeout": "Connection to {target} timed out. Check that the device is online on the same LAN",
       "refused": "Connection refused by {target}. Check that SPlayer Connect is enabled and the port is correct",
       "unreachable": "Cannot reach local device {target} ({detail}). Check network connectivity and Local Network permission",

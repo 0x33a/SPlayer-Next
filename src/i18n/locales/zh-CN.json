@@ -2695,6 +2695,8 @@
     "activeRemote": "正在遥控播放",
     "controlledByLabel": "正在控制本机",
     "reverseConnect": "反转连接",
+    "confirmReverse": "确认反转",
+    "cancelReverse": "取消",
     "reverseUnavailable": "{name} 未开启 Connect 服务或地址未知，无法反转连接",
     "bannerControlledBy": "正由 {name} 控制本机",
     "reconnecting": "正在重连",
@@ -2751,6 +2753,7 @@
       "notice": "无法播放「{title}」：{reason}"
     },
     "errors": {
+      "busy": "{name} 正在控制其他设备，请先断开或使用反转连接",
       "timeout": "连接 {target} 超时，请确认对方设备在线且处于同一局域网",
       "refused": "无法连接到 {target}，请确认对方已启用 SPlayer Connect 且端口正确",
       "unreachable": "无法访问局域网设备 {target}（{detail}），请检查网络连接与系统「本地网络」权限",

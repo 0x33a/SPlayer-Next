@@ -215,6 +215,10 @@ const wsHub = createConnectWsHub({
   getSelfInfo,
   buildStateSnapshot,
   getStreamingServers: () => getStreamingConfig().servers,
+  canAcceptController: () =>
+    connectClient.getState().phase === "disconnected"
+      ? { ok: true }
+      : { ok: false, error: `CONNECT_ERR:BUSY:${getDeviceName()}` },
   onClientsChanged: publishStatus,
 });
 

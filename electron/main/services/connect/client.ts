@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { Dispatcher } from "undici";
 import WebSocket from "ws";
 import { parseConnectHost } from "@shared/utils/connectHost";
-import type {
-  ConnectClientState,
-  ConnectCommandPayload,
+import {
+  CONNECT_WS_CLOSE_BUSY,
+  CONNECT_WS_CLOSE_UNAUTHORIZED,
+  type ConnectClientState,
+  type ConnectCommandPayload,
   ConnectDeviceInfo,
   ConnectDiscoveredDevice,
   ConnectLyricSnapshot,
@@ -285,7 +287,10 @@ export const createConnectClient = (options: {
 
         if (msg.type === "authError") {
           clearTimeout(authTimer);
-          if (msg.error.includes("revoked") || msg.error.includes("invalid token")) {
+          if (
+            !msg.error.startsWith("CONNECT_ERR:BUSY:") &&
+            (msg.error.includes("revoked") || msg.error.includes("invalid token"))
+          ) {
             options.auth.removeOutgoingToken(device.id);
           }
           finishReject(msg.error);
@@ -345,7 +350,11 @@ export const createConnectClient = (options: {
           reject(new Error(failure));
           return;
         }
-        if (manualDisconnect || code === 4001) {
+        if (
+          manualDisconnect ||
+          code === CONNECT_WS_CLOSE_UNAUTHORIZED ||
+          code === CONNECT_WS_CLOSE_BUSY
+        ) {
           setState({
             phase: "disconnected",
             target: null,

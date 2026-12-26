@@ -476,6 +476,20 @@ export const useConnectStore = defineStore("connect", () => {
           : localWasPlaying && localQueue.length > 0;
 
     try {
+      // 发起主动连接前先释放现有入站控制端，避免互控环路或被对端以忙状态拒绝
+      if (incomingControllers.value.length > 0) {
+        const controllers = [...incomingControllers.value];
+        const matchedReverse = controllers.some((ctrl) => ctrl.id === device.id);
+        for (const ctrl of controllers) {
+          await window.api.connect.releaseController(
+            ctrl.id,
+            ctrl.id === device.id ? "reverse" : "disconnect",
+          );
+        }
+        if (matchedReverse) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, 150));
+        }
+      }
       // 未进入 Remote 前先连上目标设备（不触发本机暂停）
       const connected = await window.api.connect.connectToDevice(device);
       if (connected.phase !== "connected") return false;
@@ -562,6 +576,9 @@ export const useConnectStore = defineStore("connect", () => {
     if (kindSep < 0) return raw;
     const kind = rest.slice(0, kindSep);
     const payload = rest.slice(kindSep + 1);
+    if (kind === "BUSY") {
+      return i18n.global.t("connect.errors.busy", { name: payload });
+    }
     if (kind === "TIMEOUT") {
       return i18n.global.t("connect.errors.timeout", { target: payload });
     }

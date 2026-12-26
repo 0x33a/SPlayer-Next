@@ -10,6 +10,7 @@ vi.mock("@main/utils/logger", () => ({
 import type { WSContext } from "hono/ws";
 import {
   CONNECT_MAX_QUEUE_LENGTH,
+  CONNECT_WS_CLOSE_BUSY,
   CONNECT_WS_CLOSE_UNAUTHORIZED,
   type ConnectStateSnapshot,
   type ConnectWsServerMessage,
@@ -281,6 +282,52 @@ describe("Connect WebSocket 会话与命令分发", () => {
     expect(mock.sent.at(-1)).toEqual({ type: "sessionReleased", reason: "reverse" });
     expect(mock.getClosed()).toEqual({ code: 1000, reason: "session reversed" });
     expect(hub.getConnectedControllers()).toEqual([]);
+  });
+
+  it("当前设备正在控制其他设备时拒绝入站连接（4002）且保留信任关系", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "splayer-connect-srv-busy-"));
+    tempDirs.push(dir);
+    const player = makePlayer();
+    const auth = createConnectAuthManager(path.join(dir, "connect.json"), {
+      getSelfInfo: makeSelf,
+    });
+    const hub = createConnectWsHub({
+      auth,
+      player,
+      getSelfInfo: makeSelf,
+      buildStateSnapshot: () => makeState(1),
+      getStreamingServers: () => [],
+      canAcceptController: () => ({ ok: false, error: "CONNECT_ERR:BUSY:Desktop B" }),
+    });
+    const token = auth.issueTokenForPeer({
+      id: "client-busy",
+      name: "Desktop A",
+      type: "desktop",
+    });
+    const handlers = hub.createHandlers("192.168.2.107");
+    const mock = createMockWs();
+
+    handlers.onOpen(new Event("open"), mock.ws);
+    await handlers.onMessage(
+      {
+        data: JSON.stringify({
+          type: "auth",
+          token,
+          clientId: "client-busy",
+          clientName: "Desktop A",
+          clientType: "desktop",
+        }),
+      } as MessageEvent,
+      mock.ws,
+    );
+
+    expect(mock.sent).toEqual([{ type: "authError", error: "CONNECT_ERR:BUSY:Desktop B" }]);
+    expect(mock.getClosed()).toEqual({
+      code: CONNECT_WS_CLOSE_BUSY,
+      reason: "CONNECT_ERR:BUSY:Desktop B",
+    });
+    expect(hub.getConnectedControllers()).toEqual([]);
+    expect(auth.verifyToken(token)).toMatchObject({ id: "client-busy" });
   });
 
   it("分发播放与队列指令并返回 ack，replaceQueue 过滤 local 并遵守 2000 首上限", async () => {
