@@ -1,4 +1,5 @@
-import { queueEntries } from "@/stores/queue";
+import { queueEntries, setQueue } from "@/stores/queue";
+import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
 import type { PlayerEvent } from "@shared/types/player";
 import i18n from "@/i18n";
 import { toast } from "@/composables/useToast";
@@ -22,13 +23,16 @@ import {
   invalidatePlaybackOperation,
   isSmartTransitionActive,
   isSeeking,
+  moveInQueue,
   nextTrack,
   pause,
   play,
+  playAtIndex,
   playNow,
   prevTrack,
   recoverFromSourceFailure,
   refreshDevices,
+  removeFromQueue,
   restartCurrentTrack,
   seek,
   setRepeatMode,
@@ -79,6 +83,19 @@ const finishCurrentTrack = async (generation?: number): Promise<void> => {
  */
 export const handleEvent = async (event: PlayerEvent): Promise<void> => {
   const status = useStatusStore();
+  // Remote 模式下拦截本地引擎事件，防止与远端权威状态冲突
+  if (
+    isRemotePlaybackActive() &&
+    (event.type === "status" ||
+      event.type === "position" ||
+      event.type === "fftData" ||
+      event.type === "ended" ||
+      event.type === "transition" ||
+      event.type === "transitionReady" ||
+      event.type === "sourceError")
+  ) {
+    return;
+  }
   switch (event.type) {
     case "status":
       // 歌曲加载中或 loading 事件不更新 UI，保持当前封面/进度/播放状态平滑过渡
@@ -207,6 +224,50 @@ export const handleEvent = async (event: PlayerEvent): Promise<void> => {
       break;
     case "addToQueue":
       insertManyToQueue(event.data.tracks, event.data.position);
+      window.api.connect.notifyQueueChanged(queueEntries.value.length, status.currentIndex);
+      break;
+    case "replaceQueue": {
+      const { tracks, startIndex, positionMs, autoPlay, requestId } = event.data;
+      try {
+        setQueue(tracks);
+        const safeIndex =
+          tracks.length === 0 ? -1 : Math.max(0, Math.min(startIndex ?? 0, tracks.length - 1));
+        status.playIndex = safeIndex;
+        window.api.connect.notifyQueueChanged(tracks.length, safeIndex);
+        if (safeIndex >= 0 && autoPlay !== false) {
+          await playAtIndex(safeIndex);
+          if (positionMs && positionMs > 0) {
+            await seek(positionMs);
+          }
+        }
+        if (requestId) window.api.player.respondReplaceQueue(requestId, { ok: true });
+      } catch (error) {
+        if (requestId) {
+          window.api.player.respondReplaceQueue(requestId, {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      break;
+    }
+    case "playAtIndex":
+      await playAtIndex(event.data.index);
+      break;
+    case "removeFromQueue":
+      await removeFromQueue(event.data.index);
+      window.api.connect.notifyQueueChanged(queueEntries.value.length, status.currentIndex);
+      break;
+    case "moveQueueItem":
+      moveInQueue(event.data.fromIndex, event.data.toIndex);
+      window.api.connect.notifyQueueChanged(queueEntries.value.length, status.currentIndex);
+      break;
+    case "clearQueue":
+      await stop();
+      status.playIndex = -1;
+      setQueue([]);
+      useMediaStore().clear();
+      window.api.connect.notifyQueueChanged(0, -1);
       break;
     case "toggleLike":
       await useFavorite().toggle(useMediaStore().track);

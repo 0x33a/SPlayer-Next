@@ -154,6 +154,9 @@ const config: Configuration = {
       NSCameraUsageDescription: "Application requests access to the device's camera.",
       NSMicrophoneUsageDescription: "Use the microphone to identify music playing nearby.",
       NSAudioCaptureUsageDescription: "Capture system audio to identify music playing on this Mac.",
+      NSLocalNetworkUsageDescription:
+        "Discover and connect to SPlayer devices on your local network.",
+      NSBonjourServices: ["_splayer-connect._tcp"],
       NSDocumentsFolderUsageDescription:
         "Application requests access to the user's Documents folder.",
       NSDownloadsFolderUsageDescription:

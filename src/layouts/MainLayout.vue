@@ -207,6 +207,7 @@ const playerBarInnerClass = computed(() => {
     leave-to-class="translate-y-full"
   >
     <div v-if="showPlayerBar" :class="playerBarWrapperClass">
+      <ConnectBanner />
       <footer :class="playerBarInnerClass">
         <PlayerBar />
       </footer>
@@ -231,4 +232,7 @@ const playerBarInnerClass = computed(() => {
   <AudioInfoDialog />
   <!-- 人声分离弹窗 -->
   <VocalBalanceDialog />
+  <!-- Connect 配对弹窗 -->
+  <ConnectPairCodeDialog />
+  <ConnectPairRequestDialog />
 </template>

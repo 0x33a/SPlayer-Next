@@ -12,6 +12,7 @@
 import type { Track } from "@shared/types/player";
 import { useMediaStore } from "@/stores/media";
 import { useStatusStore } from "@/stores/status";
+import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
 
 /** 低于此收听时长不记录 */
 const MIN_RECORD_MS = 5000;
@@ -45,12 +46,13 @@ const begin = (track: Track, playing: boolean): void => {
   session = { track, startedAt: now, listenedMs: 0, playingSince: playing ? now : null };
 };
 
-/** 结算当前会话并落库 */
+/** 结算当前会话并落库（Remote 模式下不记账，避免与播放端重复统计） */
 const finalize = (): void => {
   if (!session) return;
   settle();
   const { track, startedAt, listenedMs } = session;
   session = null;
+  if (isRemotePlaybackActive()) return;
   if (listenedMs < MIN_RECORD_MS) return;
   window.api.stats.recordPlay({ track, startedAt, listenedMs });
 };
@@ -78,6 +80,7 @@ export const installPlayStats = (): void => {
     () => (media.track ? trackKey(media.track) : null),
     () => {
       finalize();
+      if (isRemotePlaybackActive()) return;
       if (media.track) begin(media.track, status.state === "playing");
     },
   );
@@ -86,6 +89,10 @@ export const installPlayStats = (): void => {
   watch(
     () => status.state,
     (state) => {
+      if (isRemotePlaybackActive()) {
+        session = null;
+        return;
+      }
       if (!session) return;
       if (state === "playing") {
         if (session.playingSince === null) session.playingSince = Date.now();

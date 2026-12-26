@@ -1,0 +1,457 @@
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { writeFileSync as atomicWriteSync } from "atomically";
+import {
+  CONNECT_MAX_PAIR_ATTEMPTS,
+  CONNECT_PAIR_TTL_MS,
+  type ConnectDeviceInfo,
+  type ConnectDeviceType,
+  type ConnectOutgoingToken,
+  type ConnectPairCodeInfo,
+  type ConnectPairConfirmResponse,
+  type ConnectPairRequestEvent,
+  type ConnectPairRequestResponse,
+  type ConnectTrustedDevice,
+} from "@shared/types/connect";
+
+/** 持久化在磁盘的已信任设备记录（仅保存 Token 哈希） */
+interface StoredTrustedDevice {
+  id: string;
+  name: string;
+  type: ConnectDeviceType;
+  tokenHash: string;
+  pairedAt: number;
+  lastSeenAt: number;
+}
+
+/** 持久化文件结构 */
+interface ConnectPersistData {
+  deviceId: string;
+  trustedDevices: StoredTrustedDevice[];
+  outgoingTokens: ConnectOutgoingToken[];
+}
+
+/** 路径 A 待审批请求 */
+interface PendingPairRequest {
+  event: ConnectPairRequestEvent;
+  status: "pending" | "approved" | "rejected";
+  issuedToken?: string;
+}
+
+/** 路径 B 活跃配对码 */
+interface ActivePairCode {
+  code: string;
+  info: ConnectPairCodeInfo;
+  attempts: number;
+  locked: boolean;
+}
+
+/** 待审批请求上限，防止局域网洪泛耗尽内存 */
+const MAX_PENDING_REQUESTS = 16;
+
+/**
+ * 计算 Token 的 SHA-256 十六进制摘要
+ * @param token - 明文 Bearer Token
+ * @returns SHA-256 摘要
+ */
+export const hashToken = (token: string): string =>
+  createHash("sha256").update(token).digest("hex");
+
+/**
+ * 恒定时间比较两个摘要字符串
+ * @param a - 摘要 A
+ * @param b - 摘要 B
+ * @returns 是否相等
+ */
+const safeEqualHex = (a: string, b: string): boolean => {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+};
+
+/**
+ * 生成 6 位数字核对码或配对码
+ * @returns 零填充的 6 位数字字符串
+ */
+export const generateSixDigitCode = (): string => String(randomInt(0, 1_000_000)).padStart(6, "0");
+
+/**
+ * 生成 256-bit 随机 Bearer Token
+ * @returns Base64URL 编码的 32 字节密钥
+ */
+export const generateBearerToken = (): string => randomBytes(32).toString("base64url");
+
+/** 配对与信任存储的事件回调 */
+export interface ConnectAuthHooks {
+  /** 获取本机当前设备信息 */
+  getSelfInfo: () => ConnectDeviceInfo;
+  /** 路径 A 收到新的配对请求 */
+  onPairRequest?: (event: ConnectPairRequestEvent) => void;
+  /** 路径 A 请求关闭（审批完成/拒绝/过期） */
+  onPairRequestClosed?: (requestId: string) => void;
+  /** 已信任设备列表变更 */
+  onTrustedDevicesChanged?: (devices: ConnectTrustedDevice[]) => void;
+  /** 某个已信任设备被吊销 */
+  onDeviceRevoked?: (deviceId: string) => void;
+}
+
+/** 创建 Connect 认证与配对管理器（便于单测隔离文件状态） */
+export const createConnectAuthManager = (
+  storageFile: string,
+  hooks: ConnectAuthHooks,
+  now: () => number = () => Date.now(),
+) => {
+  let cache: ConnectPersistData | null = null;
+  const pendingRequests = new Map<string, PendingPairRequest>();
+  let activeCode: ActivePairCode | null = null;
+
+  /** 从磁盘加载持久化状态，首次使用时生成设备 ID */
+  const load = (): ConnectPersistData => {
+    if (cache) return cache;
+    try {
+      const parsed = JSON.parse(
+        fs.readFileSync(storageFile, "utf-8"),
+      ) as Partial<ConnectPersistData>;
+      cache = {
+        deviceId:
+          typeof parsed.deviceId === "string" && parsed.deviceId.length > 0
+            ? parsed.deviceId
+            : randomUUID(),
+        trustedDevices: Array.isArray(parsed.trustedDevices) ? parsed.trustedDevices : [],
+        outgoingTokens: Array.isArray(parsed.outgoingTokens) ? parsed.outgoingTokens : [],
+      };
+    } catch {
+      cache = {
+        deviceId: randomUUID(),
+        trustedDevices: [],
+        outgoingTokens: [],
+      };
+      save(cache);
+    }
+    return cache;
+  };
+
+  /** 原子写入持久化状态 */
+  const save = (data: ConnectPersistData): void => {
+    const dir = path.dirname(storageFile);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    atomicWriteSync(storageFile, JSON.stringify(data, null, 2));
+  };
+
+  /** 清理过期的路径 A 请求 */
+  const pruneRequests = (): void => {
+    const current = now();
+    for (const [id, entry] of pendingRequests) {
+      if (entry.event.expiresAt <= current) {
+        pendingRequests.delete(id);
+        hooks.onPairRequestClosed?.(id);
+      }
+    }
+  };
+
+  /** 构造不含哈希的已信任设备列表 */
+  const listTrustedDevices = (onlineIds?: ReadonlySet<string>): ConnectTrustedDevice[] =>
+    load().trustedDevices.map((item) => ({
+      id: item.id,
+      name: item.name,
+      type: item.type,
+      pairedAt: item.pairedAt,
+      lastSeenAt: item.lastSeenAt,
+      online: onlineIds?.has(item.id) ?? false,
+    }));
+
+  /** 签发新 Token 并写入或更新已信任设备记录 */
+  const issueTokenForClient = (
+    clientId: string,
+    clientName: string,
+    clientType: ConnectDeviceType,
+  ): string => {
+    const data = load();
+    const token = generateBearerToken();
+    const tokenHash = hashToken(token);
+    const timestamp = now();
+    const existing = data.trustedDevices.find((item) => item.id === clientId);
+    if (existing) {
+      existing.name = clientName;
+      existing.type = clientType;
+      existing.tokenHash = tokenHash;
+      existing.lastSeenAt = timestamp;
+    } else {
+      data.trustedDevices.push({
+        id: clientId,
+        name: clientName,
+        type: clientType,
+        tokenHash,
+        pairedAt: timestamp,
+        lastSeenAt: timestamp,
+      });
+    }
+    save(data);
+    hooks.onTrustedDevicesChanged?.(listTrustedDevices());
+    return token;
+  };
+
+  /** 返回本机持久化设备 ID */
+  const getDeviceId = (): string => load().deviceId;
+
+  /**
+   * 校验明文 Token 是否匹配任一已信任设备，命中时更新最近活跃时间
+   * @param token - 明文 Bearer Token
+   * @returns 匹配的设备信息，未通过返回 null
+   */
+  const verifyToken = (token: string | undefined): ConnectTrustedDevice | null => {
+    if (!token || token.length < 16) return null;
+    const candidateHash = hashToken(token);
+    const data = load();
+    const matched = data.trustedDevices.find((item) => safeEqualHex(item.tokenHash, candidateHash));
+    if (!matched) return null;
+    matched.lastSeenAt = now();
+    return {
+      id: matched.id,
+      name: matched.name,
+      type: matched.type,
+      pairedAt: matched.pairedAt,
+      lastSeenAt: matched.lastSeenAt,
+    };
+  };
+
+  /**
+   * 从 HTTP Authorization 头提取并校验 Bearer Token
+   * @param header - Authorization 请求头
+   * @returns 匹配的设备信息，未通过返回 null
+   */
+  const verifyAuthHeader = (header: string | undefined): ConnectTrustedDevice | null => {
+    if (!header) return null;
+    const match = /^Bearer\s+(.+)$/i.exec(header.trim());
+    if (!match) return null;
+    return verifyToken(match[1].trim());
+  };
+
+  /**
+   * 吊销指定已信任设备并触发踢下线回调
+   * @param deviceId - 设备 ID
+   * @returns 是否确实移除了记录
+   */
+  const revokeDevice = (deviceId: string): boolean => {
+    const data = load();
+    const before = data.trustedDevices.length;
+    data.trustedDevices = data.trustedDevices.filter((item) => item.id !== deviceId);
+    if (data.trustedDevices.length === before) return false;
+    save(data);
+    hooks.onDeviceRevoked?.(deviceId);
+    hooks.onTrustedDevicesChanged?.(listTrustedDevices());
+    return true;
+  };
+
+  /**
+   * 路径 A：创建等待本机一键确认的配对请求
+   * @param client - 发起端设备元数据
+   * @returns 请求 ID、6 位核对码与过期时间
+   */
+  const createPairRequest = (client: {
+    clientId: string;
+    clientName: string;
+    clientType: ConnectDeviceType;
+  }): ConnectPairRequestResponse => {
+    pruneRequests();
+    if (pendingRequests.size >= MAX_PENDING_REQUESTS) {
+      const oldestKey = pendingRequests.keys().next().value;
+      if (oldestKey) {
+        pendingRequests.delete(oldestKey);
+        hooks.onPairRequestClosed?.(oldestKey);
+      }
+    }
+    const requestId = randomUUID();
+    const verifyCode = generateSixDigitCode();
+    const expiresAt = now() + CONNECT_PAIR_TTL_MS;
+    const event: ConnectPairRequestEvent = {
+      requestId,
+      clientId: client.clientId,
+      clientName: client.clientName,
+      clientType: client.clientType,
+      verifyCode,
+      expiresAt,
+    };
+    pendingRequests.set(requestId, { event, status: "pending" });
+    hooks.onPairRequest?.(event);
+    return { requestId, verifyCode, expiresAt };
+  };
+
+  /**
+   * 路径 A：本机用户审批配对请求
+   * @param requestId - 配对请求 ID
+   * @param approved - 是否允许配对
+   */
+  const respondPairRequest = (requestId: string, approved: boolean): boolean => {
+    pruneRequests();
+    const entry = pendingRequests.get(requestId);
+    if (!entry || entry.status !== "pending") return false;
+    if (approved) {
+      entry.issuedToken = issueTokenForClient(
+        entry.event.clientId,
+        entry.event.clientName,
+        entry.event.clientType,
+      );
+      entry.status = "approved";
+    } else {
+      entry.status = "rejected";
+    }
+    hooks.onPairRequestClosed?.(requestId);
+    return true;
+  };
+
+  /**
+   * 路径 A：发起端查询或领取审批结果
+   * @param requestId - 配对请求 ID
+   * @param clientId - 发起端设备 ID（必须与请求一致）
+   * @returns 配对确认结果
+   */
+  const confirmPairRequest = (requestId: string, clientId: string): ConnectPairConfirmResponse => {
+    pruneRequests();
+    const entry = pendingRequests.get(requestId);
+    if (!entry || entry.event.clientId !== clientId) return { status: "expired" };
+    if (entry.status === "pending") {
+      return { status: "pending", expiresAt: entry.event.expiresAt };
+    }
+    pendingRequests.delete(requestId);
+    if (entry.status === "rejected" || !entry.issuedToken) {
+      return { status: "rejected" };
+    }
+    return {
+      status: "approved",
+      token: entry.issuedToken,
+      device: hooks.getSelfInfo(),
+    };
+  };
+
+  /**
+   * 路径 B：生成 6 位配对码与二维码载荷
+   * @param host - 本机展示用局域网 IP
+   * @param port - 本机监听端口
+   * @returns 配对码与二维码信息
+   */
+  const generatePairCode = (host: string, port: number): ConnectPairCodeInfo => {
+    const self = hooks.getSelfInfo();
+    const code = generateSixDigitCode();
+    const expiresAt = now() + CONNECT_PAIR_TTL_MS;
+    const params = new URLSearchParams({
+      host,
+      port: String(port),
+      id: self.id,
+      name: self.name,
+      code,
+    });
+    const info: ConnectPairCodeInfo = {
+      code,
+      qrPayload: `splayer-connect://pair?${params.toString()}`,
+      expiresAt,
+      remainingAttempts: CONNECT_MAX_PAIR_ATTEMPTS,
+      host,
+      port,
+    };
+    activeCode = { code, info, attempts: 0, locked: false };
+    return { ...info };
+  };
+
+  /** 作废当前配对码 */
+  const cancelPairCode = (): void => {
+    activeCode = null;
+  };
+
+  /**
+   * 路径 B：校验客户端提交的 6 位配对码（最多 5 次失败）
+   * @param input - 配对码与发起端元数据
+   * @returns 配对确认结果
+   */
+  const confirmWithCode = (input: {
+    code: string;
+    clientId: string;
+    clientName: string;
+    clientType: ConnectDeviceType;
+  }): ConnectPairConfirmResponse => {
+    if (!activeCode) return { status: "expired" };
+    if (activeCode.info.expiresAt <= now()) {
+      activeCode = null;
+      return { status: "expired" };
+    }
+    if (activeCode.locked) return { status: "locked" };
+
+    const expected = Buffer.from(activeCode.code, "utf8");
+    const actual = Buffer.from(input.code.trim(), "utf8");
+    const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
+    if (!matches) {
+      activeCode.attempts += 1;
+      const remaining = Math.max(0, CONNECT_MAX_PAIR_ATTEMPTS - activeCode.attempts);
+      activeCode.info.remainingAttempts = remaining;
+      if (remaining === 0) {
+        activeCode.locked = true;
+        return { status: "locked" };
+      }
+      return { status: "invalid", remainingAttempts: remaining };
+    }
+
+    activeCode = null;
+    const token = issueTokenForClient(input.clientId, input.clientName, input.clientType);
+    return {
+      status: "approved",
+      token,
+      device: hooks.getSelfInfo(),
+    };
+  };
+
+  /** 保存控制端连接目标设备的 Bearer Token */
+  const saveOutgoingToken = (entry: ConnectOutgoingToken): void => {
+    const data = load();
+    const index = data.outgoingTokens.findIndex((item) => item.deviceId === entry.deviceId);
+    if (index >= 0) data.outgoingTokens[index] = entry;
+    else data.outgoingTokens.push(entry);
+    save(data);
+  };
+
+  /** 读取控制端保存的目标设备 Token */
+  const getOutgoingToken = (deviceId: string): ConnectOutgoingToken | null =>
+    load().outgoingTokens.find((item) => item.deviceId === deviceId) ?? null;
+
+  /** 移除控制端保存的目标设备 Token */
+  const removeOutgoingToken = (deviceId: string): void => {
+    const data = load();
+    const before = data.outgoingTokens.length;
+    data.outgoingTokens = data.outgoingTokens.filter((item) => item.deviceId !== deviceId);
+    if (data.outgoingTokens.length !== before) save(data);
+  };
+
+  /** 判断指定远端设备是否已配对（存在控制端凭据） */
+  const isOutgoingPaired = (deviceId: string): boolean =>
+    load().outgoingTokens.some((item) => item.deviceId === deviceId);
+
+  /** 关闭时清理内存中的临时配对状态 */
+  const clearEphemeral = (): void => {
+    for (const id of pendingRequests.keys()) {
+      hooks.onPairRequestClosed?.(id);
+    }
+    pendingRequests.clear();
+    activeCode = null;
+  };
+
+  return {
+    getDeviceId,
+    verifyToken,
+    verifyAuthHeader,
+    listTrustedDevices,
+    revokeDevice,
+    createPairRequest,
+    respondPairRequest,
+    confirmPairRequest,
+    generatePairCode,
+    cancelPairCode,
+    confirmWithCode,
+    saveOutgoingToken,
+    getOutgoingToken,
+    removeOutgoingToken,
+    isOutgoingPaired,
+    clearEphemeral,
+  };
+};
+
+export type ConnectAuthManager = ReturnType<typeof createConnectAuthManager>;

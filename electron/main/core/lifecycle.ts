@@ -5,6 +5,7 @@ import { pluginRegistry } from "@main/plugins/registry";
 import { dispose as disposePlaybackBridge } from "@main/plugins/playbackBridge";
 import { stopServer } from "@main/server";
 import { stopMcpServer } from "@main/services/mcp/http";
+import { stopConnectServer } from "@main/services/connect";
 import { stopStreamingPlayback } from "@main/services/streaming/playback";
 import { disposeUpdater } from "@main/services/updater";
 import { coreLog } from "@main/utils/logger";
@@ -13,6 +14,7 @@ import { isAppQuitting } from "@main/utils/lifecycle";
 const cleanupTasks: Array<[string, () => void | Promise<void>]> = [
   ["外部 API", stopServer],
   ["MCP", stopMcpServer],
+  ["Connect", stopConnectServer],
   ["插件", () => pluginRegistry.shutdown()],
   ["播放事件桥", disposePlaybackBridge],
   [

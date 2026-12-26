@@ -24,8 +24,25 @@ import type {
   PlaybackQueueSnapshot,
 } from "@shared/types/music";
 import { getTrayPlayMode } from "@main/services/tray";
+import * as nowPlaying from "@main/services/nowPlaying";
 
 let currentIndex = -1;
+const stateListeners = new Set<() => void>();
+
+/** 通知低频控制状态变更（例如音量、播放模式） */
+export const notifyControlStateChanged = (): void => {
+  for (const listener of stateListeners) listener();
+};
+
+/**
+ * 订阅控制层状态变更（音量、播放模式等）
+ * @param listener - 回调
+ * @returns 取消订阅函数
+ */
+export const onControlStateChanged = (listener: () => void): (() => void) => {
+  stateListeners.add(listener);
+  return () => stateListeners.delete(listener);
+};
 
 /**
  * 等待主窗口完成队列查询或定位，超时后释放本次监听器
@@ -86,6 +103,26 @@ const seek = async (positionMs: number): Promise<void> => {
     60000,
   );
   if (!success) throw new Error("Playback seek failed");
+  nowPlaying.onSeekAnchor(positionMs);
+};
+
+/**
+ * 替换当前播放队列并可选从指定索引与位置开始播放
+ * @param payload - 队列曲目及起始播放参数
+ * @returns 渲染层确认结果
+ */
+const replaceQueue = async (payload: {
+  tracks: Track[];
+  startIndex?: number;
+  positionMs?: number;
+  autoPlay?: boolean;
+}): Promise<{ ok: boolean; error?: string }> => {
+  const requestId = randomUUID();
+  return requestPlayback<{ ok: boolean; error?: string }>(
+    { type: "replaceQueue", data: { ...payload, requestId } },
+    `player:replace-queue-response:${requestId}`,
+    15000,
+  );
 };
 
 export const playerControl = {
@@ -130,8 +167,37 @@ export const playerControl = {
     sendToMain("player:event", { type: "playTrack", data: { track } }),
   addToQueue: (tracks: Track[], position: "next" | "end"): void =>
     sendToMain("player:event", { type: "addToQueue", data: { tracks, position } }),
+  /**
+   * 替换队列并等待渲染层确认，用于跨机接力
+   * @param payload - 新队列与起始播放信息
+   */
+  replaceQueue,
+  /**
+   * 播放队列中指定索引的曲目
+   * @param index - 队列索引
+   */
+  playAtIndex: (index: number): void =>
+    sendToMain("player:event", { type: "playAtIndex", data: { index } }),
+  /**
+   * 从队列移除指定索引的曲目
+   * @param index - 队列索引
+   */
+  removeFromQueue: (index: number): void =>
+    sendToMain("player:event", { type: "removeFromQueue", data: { index } }),
+  /**
+   * 调整队列中曲目顺序
+   * @param fromIndex - 原索引
+   * @param toIndex - 目标索引
+   */
+  moveQueueItem: (fromIndex: number, toIndex: number): void =>
+    sendToMain("player:event", { type: "moveQueueItem", data: { fromIndex, toIndex } }),
+  /** 清空当前播放队列 */
+  clearQueue: (): void => sendToMain("player:event", { type: "clearQueue" }),
   seek,
-  setVolume: (volume: number): void => getPlayer().setVolume(volume),
+  setVolume: (volume: number): void => {
+    getPlayer().setVolume(volume);
+    notifyControlStateChanged();
+  },
   /** 当前播放进度（毫秒） */
   getPosition: (): number => toMs(getPlayer().getPosition()),
 };

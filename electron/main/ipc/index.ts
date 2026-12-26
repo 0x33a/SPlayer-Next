@@ -15,6 +15,7 @@ import { registerCacheIpc } from "./cache";
 import { registerDownloadIpc } from "./download";
 import { registerExternalApiIpc } from "./externalApi";
 import { registerMcpIpc } from "./mcp";
+import { registerConnectIpc } from "./connect";
 import { registerStatsIpc } from "./stats";
 import { registerUpdateIpc } from "./update";
 import { registerCloudIpc } from "./cloud";
@@ -57,6 +58,7 @@ export const registerIpcHandlers = (onStartupComplete: () => void): void => {
   registerDownloadIpc();
   registerExternalApiIpc();
   registerMcpIpc();
+  registerConnectIpc();
   registerAiModelIpc();
   registerStatsIpc();
   registerUpdateIpc();

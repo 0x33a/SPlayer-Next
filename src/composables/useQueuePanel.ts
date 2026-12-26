@@ -6,6 +6,7 @@ import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
 import { useThemeStore } from "@/stores/theme";
 import { clearQueue, queue, queueLength } from "@/stores/queue";
+import { useConnectStore } from "@/stores/connect";
 import * as player from "@/core/player";
 
 export interface UseQueuePanelOptions {
@@ -21,6 +22,15 @@ export const useQueuePanel = (options: UseQueuePanelOptions) => {
   const { t } = useI18n();
   const statusStore = useStatusStore();
   const mediaStore = useMediaStore();
+  const connect = useConnectStore();
+
+  /** 队列视图：Remote 模式展示远端队列，不覆盖本机持久化队列 */
+  const displayQueue = computed<Track[]>(() =>
+    connect.isRemote ? (connect.remoteQueue as Track[]) : queue.value,
+  );
+  const displayQueueLength = computed<number>(() =>
+    connect.isRemote ? connect.remoteQueueTotal : queueLength.value,
+  );
 
   /** 拼接艺术家名称 */
   const formatArtists = (artists: Track["artists"]): string => {
@@ -42,7 +52,12 @@ export const useQueuePanel = (options: UseQueuePanelOptions) => {
 
   /** 清空队列 + 重置播放索引 */
   const clearAll = (): void => {
-    if (queueLength.value === 0) return;
+    if (displayQueueLength.value === 0) return;
+    if (connect.isRemote) {
+      void connect.sendCommand({ action: "clearQueue" });
+      clearConfirmOpen.value = false;
+      return;
+    }
     player.stop();
     statusStore.playIndex = -1;
     clearQueue();
@@ -60,8 +75,8 @@ export const useQueuePanel = (options: UseQueuePanelOptions) => {
 
   return {
     statusStore,
-    queue,
-    queueLength,
+    queue: displayQueue,
+    queueLength: displayQueueLength,
     formatArtists,
     playAt,
     removeAt,

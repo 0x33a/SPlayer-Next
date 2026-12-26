@@ -266,6 +266,20 @@ export type PlayerEvent =
   | { type: "setRepeat"; data: { mode: RepeatMode } }
   | { type: "getQueue"; data: { requestId: string; offset: number; limit: number } }
   | { type: "addToQueue"; data: { tracks: Track[]; position: "next" | "end" } }
+  | {
+      type: "replaceQueue";
+      data: {
+        tracks: Track[];
+        startIndex?: number;
+        positionMs?: number;
+        autoPlay?: boolean;
+        requestId?: string;
+      };
+    }
+  | { type: "playAtIndex"; data: { index: number } }
+  | { type: "removeFromQueue"; data: { index: number } }
+  | { type: "moveQueueItem"; data: { fromIndex: number; toIndex: number } }
+  | { type: "clearQueue" }
   | { type: "toggleLike" }
   | { type: "fftData"; data: FftData }
   | { type: "error"; error: string }
@@ -455,6 +469,12 @@ export interface PlayerApi {
   respondQueue: (requestId: string, snapshot: PlaybackQueueSnapshot) => void;
   /** 回传外部定位请求的最终结果 */
   respondSeek: (requestId: string, success: boolean) => void;
+  /**
+   * 回传外部替换队列请求的执行结果
+   * @param requestId - 替换队列请求标识
+   * @param result - 是否成功及可选错误信息
+   */
+  respondReplaceQueue: (requestId: string, result: { ok: boolean; error?: string }) => void;
   /** 订阅播放事件 */
   onEvent: (callback: (event: PlayerEvent) => void) => () => void;
 }

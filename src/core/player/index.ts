@@ -49,6 +49,8 @@ import { ErrorCode } from "@shared/types/errors";
 import { shouldSkipKeywordTrack } from "@/utils/preset/skipKeywords";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
+import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
+import { useConnectStore } from "@/stores/connect";
 
 /** 加载运行时选项 */
 interface LoadRuntimeOptions {
@@ -117,7 +119,24 @@ const SKIP_ON_ERROR_DELAY_MS = 1000;
  * @param myToken - 调用方进入失败路径时的 token 快照
  * @param autoPlay - 跳曲后是否自动播放
  */
+/** 失败时通知远端控制端该曲目不可用 */
+const notifyRemoteUnavailable = (
+  track: Track | null,
+  reason: "no_permission" | "failed",
+  skipped: boolean,
+): void => {
+  if (!track || isRemotePlaybackActive()) return;
+  window.api.connect.reportTrackUnavailable({
+    trackId: track.id,
+    title: track.title,
+    reason,
+    skipped,
+  });
+};
+
 const skipOnFailure = async (myToken: number, autoPlay = true): Promise<void> => {
+  const current = useMediaStore().track;
+  notifyRemoteUnavailable(current, "failed", true);
   consecutiveFailures++;
   if (
     consecutiveFailures >= MAX_CONSECUTIVE_FAILURES ||
@@ -621,6 +640,11 @@ export const recoverFromSourceFailure = async (
 
 /** 恢复播放 */
 export const play = async (): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    const res = await window.api.connect.sendCommand({ action: "play" });
+    if (!res.ok) toast.error(res.error || i18n.global.t("connect.commandFailed"));
+    return;
+  }
   const status = useStatusStore();
   const revision = ++intentRevision;
   playRequested = true;
@@ -691,6 +715,11 @@ export const togglePlay = (): void => {
 
 /** 暂停播放 */
 export const pause = async (): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    const res = await window.api.connect.sendCommand({ action: "pause" });
+    if (!res.ok) toast.error(res.error || i18n.global.t("connect.commandFailed"));
+    return;
+  }
   const intent = playRequested;
   playRequested = false;
   const revision = ++intentRevision;
@@ -717,6 +746,10 @@ export const invalidatePlaybackOperation = (): number => {
 
 /** 停止播放并重置进度 */
 export const stop = async (): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    await window.api.connect.sendCommand({ action: "stop" });
+    return;
+  }
   playRequested = false;
   stoppedByUser = true;
   activeSourceProvider = undefined;
@@ -765,6 +798,16 @@ export const isSeeking = (): boolean => seekTarget !== null;
  * @returns 当前请求是否已直接定位或换源定位成功
  */
 export const seek = async (posMs: number, restartRound = false): Promise<boolean> => {
+  if (isRemotePlaybackActive()) {
+    const status = useStatusStore();
+    status.position = posMs;
+    playback.setCurrentTime(posMs, { force: true });
+    const res = await window.api.connect.sendCommand({
+      action: "seek",
+      positionMs: Math.max(0, Math.round(posMs)),
+    });
+    return res.ok;
+  }
   const status = useStatusStore();
   // 歌曲加载中 seek 无意义：引擎此刻没有可 seek 的解码线程，
   // 且 seekTarget 残留会让加载完成后的 position 推送被持续丢弃
@@ -839,6 +882,12 @@ export const applySavedVolumeForActiveDevice = async (): Promise<void> => {
  * @param vol - 音量值（0.0 ~ 1.0）
  */
 export const setVolume = async (vol: number): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    const clamped = Math.max(0, Math.min(1, vol));
+    useStatusStore().volume = clamped;
+    await window.api.connect.sendCommand({ action: "setVolume", volume: clamped });
+    return;
+  }
   const result = await window.api.player.setVolume(vol);
   if (result.success) {
     useStatusStore().volume = vol;
@@ -1062,6 +1111,10 @@ export const dislikeFmTrack = async (): Promise<void> => {
  * @param autoPlay - 是否自动播放
  */
 export const nextTrack = async (autoPlay = true): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    await window.api.connect.sendCommand({ action: "next" });
+    return;
+  }
   const status = useStatusStore();
   // 私人 FM
   if (status.fmMode) {
@@ -1232,6 +1285,10 @@ export const trySmartTransition = async (
  * @param index - 队列位置
  */
 export const playAtIndex = async (index: number): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    await window.api.connect.sendCommand({ action: "playAtIndex", index });
+    return;
+  }
   const status = useStatusStore();
   if (index < 0 || index >= queue.queueLength.value) return;
   if (index === status.playIndex) {
@@ -1246,6 +1303,10 @@ export const playAtIndex = async (index: number): Promise<void> => {
 
 /** 播放上一首，首位时回绕到末尾 */
 export const prevTrack = async (): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    await window.api.connect.sendCommand({ action: "prev" });
+    return;
+  }
   const status = useStatusStore();
   if (status.fmMode) return;
   if (queue.queueLength.value === 0) return;
@@ -1286,6 +1347,10 @@ const syncPlayMode = (): void => {
  * @param mode - list（列表循环）、one（单曲循环）
  */
 export const setRepeatMode = (mode: RepeatMode): void => {
+  if (isRemotePlaybackActive()) {
+    void window.api.connect.sendCommand({ action: "setPlayMode", repeat: mode });
+    return;
+  }
   const status = useStatusStore();
   // 私人 FM 无循环，忽略切换并回推真实模式纠正系统媒体控件
   if (status.fmMode) {
@@ -1319,6 +1384,10 @@ export const toggleShuffleMode = (): void => {
  * @param mode - off（顺序）、on（随机）
  */
 export const setShuffleMode = (mode: ShuffleMode): void => {
+  if (isRemotePlaybackActive()) {
+    void window.api.connect.sendCommand({ action: "setPlayMode", shuffle: mode });
+    return;
+  }
   const status = useStatusStore();
   // 心动 / 私人 FM 禁止随机、模式无变化时不必洗牌，但都要回推真实模式纠正系统媒体控件
   if (status.heartMode || status.fmMode || status.shuffleMode === mode) {
@@ -1348,6 +1417,10 @@ export const setShuffleMode = (mode: ShuffleMode): void => {
  * @param index - 要移除的队列位置
  */
 export const removeFromQueue = async (index: number): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    await window.api.connect.sendCommand({ action: "removeFromQueue", index });
+    return;
+  }
   const status = useStatusStore();
   if (index < 0 || index >= queue.queueLength.value) return;
   const isCurrentPlaying = index === status.playIndex;
@@ -1432,6 +1505,14 @@ export const insertManyToQueue = (
   context?: PlaybackContext,
 ): number => {
   if (items.length === 0) return 0;
+  if (isRemotePlaybackActive()) {
+    const clean = items.map((t) => ({
+      ...toRaw(t),
+      artists: t.artists.map((a) => ({ ...a })),
+    }));
+    void window.api.connect.sendCommand({ action: "addToQueue", tracks: clean, position });
+    return clean.length;
+  }
   const status = useStatusStore();
   const seen = new Set(queue.queue.value.map((track) => track.id));
   const fresh: Track[] = [];
@@ -1451,6 +1532,15 @@ export const insertManyToQueue = (
  * 如果是当前正在播放的歌曲则继续播放，不重新加载
  */
 export const playNow = async (item: Track, context?: PlaybackContext): Promise<void> => {
+  if (isRemotePlaybackActive()) {
+    const clean = {
+      ...toRaw(item),
+      artists: item.artists.map((a) => ({ ...a })),
+    };
+    const res = await window.api.connect.sendCommand({ action: "playTrack", track: clean });
+    if (!res.ok) toast.error(res.error || i18n.global.t("connect.commandFailed"));
+    return;
+  }
   const status = useStatusStore();
   const media = useMediaStore();
   // 同一首歌且已成功加载
@@ -1516,6 +1606,10 @@ export const playFiles = async (filePaths: string[]): Promise<void> => {
  * @param toIndex - 目标位置
  */
 export const moveInQueue = (fromIndex: number, toIndex: number): void => {
+  if (isRemotePlaybackActive()) {
+    void window.api.connect.sendCommand({ action: "moveQueueItem", fromIndex, toIndex });
+    return;
+  }
   const status = useStatusStore();
   queue.moveInQueue(fromIndex, toIndex);
   // 根据移动方向调整 playIndex
@@ -1546,8 +1640,12 @@ export const initPlayer = async (): Promise<void> => {
   await queue.restoreQueue();
   const status = useStatusStore();
   stopQueueIndexSync = watch(
-    () => status.currentIndex,
-    (index) => window.api.player.syncQueueIndex(index),
+    () => [status.currentIndex, queue.queueLength.value] as const,
+    ([index, total]) => {
+      if (isRemotePlaybackActive()) return;
+      window.api.player.syncQueueIndex(index);
+      window.api.connect.notifyQueueChanged(total, index);
+    },
     { immediate: true },
   );
   // 进入或退出心动 / 私人 FM 时生效的随机、循环模式随之变化
@@ -1610,6 +1708,8 @@ export const initPlayer = async (): Promise<void> => {
   } catch (error) {
     console.error("[player] requestSnapshot failed", error);
   }
+  // 初始化局域网 Connect 服务与会话订阅
+  void useConnectStore().init();
   // 下一首预载的监听器
   installNextTrackPreloadWatchers();
   scheduleNextTrackPreload();
@@ -1654,6 +1754,7 @@ export const restoreLastTrack = async (): Promise<void> => {
 /** 清理事件订阅 */
 export const disposePlayer = (): void => {
   disposeNextTrackPreload();
+  useConnectStore().dispose();
   stopQueueIndexSync?.();
   stopQueueIndexSync = null;
   stopPlayModeSync?.();

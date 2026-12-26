@@ -881,6 +881,7 @@
       "musicSpectrum": "音乐频谱",
       "discord": "Discord RPC",
       "lastfm": "Last.fm",
+      "connect": "SPlayer Connect",
       "externalApi": "外部 API",
       "mcp": "MCP",
       "aiModel": "AI 模型",
@@ -2121,6 +2122,32 @@
       "label": "监听端口",
       "description": "外部 API 服务监听的端口（1024–65535）"
     },
+    "connect": {
+      "restart": "重启服务",
+      "restarted": "Connect 服务已重启",
+      "portInUse": "端口 {port} 已被占用，请换一个",
+      "running": "服务运行中",
+      "stopped": "服务未运行",
+      "clients": "{count} 台设备已连接",
+      "noTrustedDevices": "暂无已信任设备",
+      "online": "在线",
+      "lastSeen": "最近活跃：{time}",
+      "revoke": "吊销",
+      "revoked": "已吊销 {name}"
+    },
+    "connectEnabled": {
+      "label": "启用局域网遥控与接力",
+      "description": "允许同一局域网内的其他桌面端 SPlayer 发现、配对并双向遥控或接力播放"
+    },
+    "connectDeviceName": {
+      "label": "设备显示名称",
+      "description": "留空时默认使用当前计算机主机名",
+      "placeholder": "留空使用主机名"
+    },
+    "connectPort": {
+      "label": "监听端口",
+      "description": "独立于外部 API 与 MCP 的局域网 HTTP/WebSocket 端口"
+    },
     "externalApi": {
       "restart": "重启服务",
       "restarted": "服务已重启",
@@ -2643,6 +2670,62 @@
       "trackNumber": "音轨号",
       "discNumber": "碟号",
       "lyrics": "内嵌歌词"
+    }
+  },
+  "connect": {
+    "title": "连接设备",
+    "refresh": "刷新设备",
+    "noDevices": "未在局域网内发现其他 SPlayer 设备",
+    "paired": "已配对",
+    "unpaired": "未配对",
+    "activeRemote": "正在遥控播放",
+    "reconnecting": "正在重连",
+    "disconnect": "断开",
+    "modeControl": "仅遥控",
+    "modeTransfer": "接力播放",
+    "bannerPlayingOn": "正在通过 {name} 播放",
+    "bannerReconnecting": "正在重新连接 {name}",
+    "connectedTo": "已连接到 {name}",
+    "transferSuccess": "已接力至 {name}",
+    "transferFailed": "接力失败，已保留本机播放",
+    "connectFailed": "连接设备失败",
+    "commandFailed": "远端控制指令执行失败",
+    "disconnectedUnexpected": "远端设备已断开，已安全退回暂停态",
+    "pair": {
+      "showCode": "配对码",
+      "dialogTitle": "设备配对",
+      "tabShow": "展示配对码",
+      "tabEnter": "输入配对码",
+      "regenerate": "重新生成",
+      "expiresIn": "{seconds} 秒后过期",
+      "expired": "配对码已过期",
+      "locked": "连续错误次数过多，配对码已失效",
+      "invalidRemaining": "配对码错误，还可尝试 {count} 次",
+      "invalidInput": "请输入有效的主机地址、端口和 6 位配对码",
+      "invalidUri": "无法解析配对二维码链接",
+      "uriLabel": "粘贴配对链接（可选）",
+      "hostLabel": "主机地址",
+      "portLabel": "端口",
+      "codeLabel": "6 位配对码",
+      "confirm": "确认配对",
+      "incomingTitle": "配对请求",
+      "incomingDesc": "{name} 请求与本机配对，请核对下方 6 位确认码",
+      "allow": "允许",
+      "reject": "拒绝",
+      "waitingApproval": "等待对方确认，核对码：{code}",
+      "codeHint": "核对码 {code}",
+      "success": "已与 {name} 配对",
+      "rejected": "对方已拒绝配对请求",
+      "failed": "配对失败"
+    },
+    "unavailable": {
+      "local": "本地文件暂不支持跨机播放",
+      "streaming_unmatched": "目标设备未配置相同的流媒体服务器",
+      "platform_unavailable": "目标设备不支持该音源插件",
+      "no_permission": "目标设备暂无播放权限",
+      "failed": "目标设备解析或播放失败",
+      "skipped": "已跳过「{title}」：{reason}",
+      "notice": "无法播放「{title}」：{reason}"
     }
   }
 }

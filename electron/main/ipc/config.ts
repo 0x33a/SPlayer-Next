@@ -35,6 +35,11 @@ import { broadcast } from "@main/utils/broadcast";
 import { isWin } from "@main/utils/config";
 import { startServer, stopServer } from "@main/server";
 import { startMcpServer, stopMcpServer } from "@main/services/mcp/http";
+import {
+  restartConnectServer,
+  startConnectServer,
+  stopConnectServer,
+} from "@main/services/connect";
 import { setOrpheusProtocolRegistered } from "@main/services/orpheus";
 import { setTaskbarThumbnailEnabled } from "@main/services/thumbnail";
 import { syncVocalSettings } from "./vocalBalance";
@@ -136,6 +141,13 @@ const applyConfigChange = (
       break;
     case "mcp.enabled":
       void (value ? startMcpServer() : stopMcpServer());
+      break;
+    case "connect.enabled":
+      void (value ? startConnectServer() : stopConnectServer());
+      break;
+    case "connect.port":
+    case "connect.deviceName":
+      if (store.get("connect.enabled")) void restartConnectServer();
       break;
     case "system.uiZoom":
       applyMainWindowZoom();

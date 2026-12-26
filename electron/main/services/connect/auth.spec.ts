@@ -1,0 +1,172 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CONNECT_MAX_PAIR_ATTEMPTS, CONNECT_PAIR_TTL_MS } from "@shared/types/connect";
+import { createConnectAuthManager, hashToken } from "./auth";
+
+const tempDirs: string[] = [];
+
+const makeStorageFile = (): string => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "splayer-connect-auth-"));
+  tempDirs.push(dir);
+  return path.join(dir, "connect.json");
+};
+
+const selfInfo = {
+  id: "device-b",
+  name: "Desktop B",
+  type: "desktop" as const,
+  protocolVersion: 1,
+  appVersion: "1.2.1",
+  port: 14560,
+  authRequired: true,
+};
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("Connect 配对与 Token 管理", () => {
+  it("路径 A：审批通过签发 256-bit Token，本地仅存哈希且可吊销", () => {
+    const clock = 1000;
+    const onPairRequest = vi.fn();
+    const onPairRequestClosed = vi.fn();
+    const onDeviceRevoked = vi.fn();
+    const file = makeStorageFile();
+
+    const auth = createConnectAuthManager(
+      file,
+      { getSelfInfo: () => selfInfo, onPairRequest, onPairRequestClosed, onDeviceRevoked },
+      () => clock,
+    );
+
+    const req = auth.createPairRequest({
+      clientId: "device-a",
+      clientName: "Desktop A",
+      clientType: "desktop",
+    });
+    expect(req.verifyCode).toMatch(/^\d{6}$/);
+    expect(onPairRequest).toHaveBeenCalledOnce();
+    expect(auth.confirmPairRequest(req.requestId, "device-a").status).toBe("pending");
+
+    expect(auth.respondPairRequest(req.requestId, true)).toBe(true);
+    expect(onPairRequestClosed).toHaveBeenCalledWith(req.requestId);
+
+    const confirm = auth.confirmPairRequest(req.requestId, "device-a");
+    expect(confirm.status).toBe("approved");
+    if (confirm.status !== "approved") return;
+    expect(confirm.token.length).toBeGreaterThanOrEqual(40);
+
+    // 磁盘仅保存 SHA-256 摘要，绝不落盘明文 Token
+    const persisted = fs.readFileSync(file, "utf-8");
+    expect(persisted).not.toContain(confirm.token);
+    expect(persisted).toContain(hashToken(confirm.token));
+
+    expect(auth.verifyAuthHeader(`Bearer ${confirm.token}`)?.id).toBe("device-a");
+    expect(auth.verifyAuthHeader("Bearer wrong-token")).toBeNull();
+
+    // 吊销后触发踢下线回调且 Token 立即失效
+    expect(auth.revokeDevice("device-a")).toBe(true);
+    expect(onDeviceRevoked).toHaveBeenCalledWith("device-a");
+    expect(auth.verifyToken(confirm.token)).toBeNull();
+  });
+
+  it("路径 A：拒绝与超时均返回对应状态", () => {
+    let clock = 1000;
+    const auth = createConnectAuthManager(
+      makeStorageFile(),
+      { getSelfInfo: () => selfInfo },
+      () => clock,
+    );
+
+    const rejected = auth.createPairRequest({
+      clientId: "a1",
+      clientName: "A1",
+      clientType: "desktop",
+    });
+    auth.respondPairRequest(rejected.requestId, false);
+    expect(auth.confirmPairRequest(rejected.requestId, "a1")).toEqual({ status: "rejected" });
+
+    const expired = auth.createPairRequest({
+      clientId: "a2",
+      clientName: "A2",
+      clientType: "desktop",
+    });
+    clock += CONNECT_PAIR_TTL_MS + 1;
+    expect(auth.confirmPairRequest(expired.requestId, "a2")).toEqual({ status: "expired" });
+  });
+
+  it("路径 B：正确配对码一次通过，连续错误 5 次锁定失效", () => {
+    const clock = 5000;
+    const auth = createConnectAuthManager(
+      makeStorageFile(),
+      { getSelfInfo: () => selfInfo },
+      () => clock,
+    );
+
+    const info = auth.generatePairCode("192.168.1.20", 14560);
+    expect(info.code).toMatch(/^\d{6}$/);
+    expect(info.qrPayload).toContain("splayer-connect://pair?");
+    expect(info.qrPayload).toContain(`code=${info.code}`);
+
+    const wrongCode = info.code === "000000" ? "111111" : "000000";
+    for (let i = 1; i < CONNECT_MAX_PAIR_ATTEMPTS; i++) {
+      expect(
+        auth.confirmWithCode({
+          code: wrongCode,
+          clientId: "attacker",
+          clientName: "Bad",
+          clientType: "desktop",
+        }),
+      ).toEqual({ status: "invalid", remainingAttempts: CONNECT_MAX_PAIR_ATTEMPTS - i });
+    }
+    expect(
+      auth.confirmWithCode({
+        code: wrongCode,
+        clientId: "attacker",
+        clientName: "Bad",
+        clientType: "desktop",
+      }),
+    ).toEqual({ status: "locked" });
+    // 锁定后即使提交正确配对码也必须拒绝
+    expect(
+      auth.confirmWithCode({
+        code: info.code,
+        clientId: "real",
+        clientName: "Real",
+        clientType: "desktop",
+      }),
+    ).toEqual({ status: "locked" });
+
+    const nextInfo = auth.generatePairCode("192.168.1.20", 14560);
+    const ok = auth.confirmWithCode({
+      code: nextInfo.code,
+      clientId: "real",
+      clientName: "Real",
+      clientType: "desktop",
+    });
+    expect(ok.status).toBe("approved");
+  });
+
+  it("路径 B：超时后配对码过期", () => {
+    let clock = 1000;
+    const auth = createConnectAuthManager(
+      makeStorageFile(),
+      { getSelfInfo: () => selfInfo },
+      () => clock,
+    );
+    const info = auth.generatePairCode("192.168.1.20", 14560);
+    clock += CONNECT_PAIR_TTL_MS + 10;
+    expect(
+      auth.confirmWithCode({
+        code: info.code,
+        clientId: "a",
+        clientName: "A",
+        clientType: "desktop",
+      }),
+    ).toEqual({ status: "expired" });
+  });
+});

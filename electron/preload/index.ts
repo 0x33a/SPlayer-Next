@@ -35,6 +35,17 @@ import type {
 } from "@shared/types/streaming";
 import type { RecognitionConfig, RecognitionEvent } from "@shared/types/recognition";
 import type { VocalBalanceState } from "@shared/types/vocalBalance";
+import type {
+  ConnectClientState,
+  ConnectCommandPayload,
+  ConnectDiscoveredDevice,
+  ConnectPairRequestEvent,
+  ConnectPairWithCodeInput,
+  ConnectServerStatus,
+  ConnectTrackUnavailableEvent,
+  ConnectTrustedDevice,
+  ConnectWsServerMessage,
+} from "@shared/types/connect";
 import type { PlayEventInput, FavoriteEventInput } from "@shared/types/stats";
 import type { TagEditRequest } from "@shared/types/tagEditor";
 import type { UpdateEvent } from "@shared/types/update";
@@ -281,6 +292,13 @@ const api = {
      */
     respondSeek: (requestId: string, success: boolean) =>
       ipcRenderer.send(`player:seek-response:${requestId}`, success),
+    /**
+     * 回传外部替换队列请求的执行结果
+     * @param requestId - 替换队列请求标识
+     * @param result - 执行结果与可选错误
+     */
+    respondReplaceQueue: (requestId: string, result: { ok: boolean; error?: string }) =>
+      ipcRenderer.send(`player:replace-queue-response:${requestId}`, result),
     // 订阅主进程推送的播放事件
     onEvent: (callback: (event: unknown) => void) => subscribe("player:event", callback),
   },
@@ -932,6 +950,54 @@ const api = {
       ipcRenderer.removeAllListeners("mcp:status");
       return subscribe<McpStatus>("mcp:status", callback);
     },
+  },
+  connect: {
+    getStatus: () => ipcRenderer.invoke("connect:getStatus"),
+    restart: () => ipcRenderer.invoke("connect:restart"),
+    getDevices: () => ipcRenderer.invoke("connect:getDevices"),
+    refreshDiscovery: () => ipcRenderer.invoke("connect:refreshDiscovery"),
+    getTrustedDevices: () => ipcRenderer.invoke("connect:getTrustedDevices"),
+    revokeDevice: (deviceId: string) => ipcRenderer.invoke("connect:revokeDevice", deviceId),
+    generatePairCode: () => ipcRenderer.invoke("connect:generatePairCode"),
+    cancelPairCode: () => ipcRenderer.invoke("connect:cancelPairCode"),
+    respondPairRequest: (requestId: string, approved: boolean) =>
+      ipcRenderer.invoke("connect:respondPairRequest", requestId, approved),
+    requestPair: (device: ConnectDiscoveredDevice) =>
+      ipcRenderer.invoke("connect:requestPair", device),
+    confirmPairRequest: (device: ConnectDiscoveredDevice, requestId: string) =>
+      ipcRenderer.invoke("connect:confirmPairRequest", device, requestId),
+    pairWithCode: (input: ConnectPairWithCodeInput) =>
+      ipcRenderer.invoke("connect:pairWithCode", input),
+    connectToDevice: (device: ConnectDiscoveredDevice) =>
+      ipcRenderer.invoke("connect:connectToDevice", device),
+    disconnect: () => ipcRenderer.invoke("connect:disconnect"),
+    getClientState: () => ipcRenderer.invoke("connect:getClientState"),
+    sendCommand: (command: ConnectCommandPayload) =>
+      ipcRenderer.invoke("connect:sendCommand", command),
+    fetchRemoteQueue: (offset?: number, limit?: number) =>
+      ipcRenderer.invoke("connect:fetchRemoteQueue", offset, limit),
+    fetchRemoteLyrics: () => ipcRenderer.invoke("connect:fetchRemoteLyrics"),
+    fetchRemoteState: () => ipcRenderer.invoke("connect:fetchRemoteState"),
+    fetchDeviceInfo: (host: string, port: number) =>
+      ipcRenderer.invoke("connect:fetchDeviceInfo", host, port),
+    reportTrackUnavailable: (event: ConnectTrackUnavailableEvent) =>
+      ipcRenderer.send("connect:reportTrackUnavailable", event),
+    notifyQueueChanged: (total: number, currentIndex: number) =>
+      ipcRenderer.send("connect:notifyQueueChanged", total, currentIndex),
+    onStatus: (callback: (status: ConnectServerStatus) => void) =>
+      subscribe<ConnectServerStatus>("connect:status", callback),
+    onDevicesChanged: (callback: (devices: ConnectDiscoveredDevice[]) => void) =>
+      subscribe<ConnectDiscoveredDevice[]>("connect:devices", callback),
+    onTrustedDevicesChanged: (callback: (devices: ConnectTrustedDevice[]) => void) =>
+      subscribe<ConnectTrustedDevice[]>("connect:trustedDevices", callback),
+    onPairRequest: (callback: (event: ConnectPairRequestEvent) => void) =>
+      subscribe<ConnectPairRequestEvent>("connect:pairRequest", callback),
+    onPairRequestClosed: (callback: (requestId: string) => void) =>
+      subscribe<string>("connect:pairRequestClosed", callback),
+    onClientState: (callback: (state: ConnectClientState) => void) =>
+      subscribe<ConnectClientState>("connect:clientState", callback),
+    onRemoteEvent: (callback: (event: ConnectWsServerMessage) => void) =>
+      subscribe<ConnectWsServerMessage>("connect:remoteEvent", callback),
   },
   aiModel: {
     list: () => ipcRenderer.invoke("aiModel:list"),

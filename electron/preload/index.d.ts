@@ -34,6 +34,7 @@ import { PlaylistApi } from "@shared/types/playlist";
 import { OpenccApi } from "@shared/types/opencc";
 import type { AutoMixApi } from "@shared/types/automix";
 import type { VocalBalanceApi } from "@shared/types/vocalBalance";
+import type { ConnectApi } from "@shared/types/connect";
 
 declare global {
   interface Window {
@@ -141,6 +142,7 @@ declare global {
         injectAgentConfig: (agentId: string, params: McpClientConfigParams) => Promise<boolean>;
         onStatus: (callback: (status: McpStatus) => void) => () => void;
       };
+      connect: ConnectApi;
       aiModel: AiModelApi;
       update: UpdateApi;
     };

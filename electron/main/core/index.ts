@@ -27,6 +27,7 @@ import {
 } from "@main/utils/protocol";
 import { startServer } from "@main/server";
 import { startMcpServer } from "@main/services/mcp/http";
+import { startConnectServer } from "@main/services/connect";
 import { initUpdater } from "@main/services/updater";
 import { coreLog, initLogger } from "@main/utils/logger";
 import { initNetworkProxy } from "@main/utils/proxy";
@@ -126,6 +127,7 @@ export const initApp = (): void => {
         if (isAppQuitting()) return;
         void startServer();
         void startMcpServer();
+        void startConnectServer();
         void pluginRegistry.checkAllUpdates();
       });
     });

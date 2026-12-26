@@ -5,6 +5,8 @@ import { useSettingsStore } from "@/stores/settings";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
 import { useStreamingStore } from "@/stores/streaming";
+import { useMediaStore } from "@/stores/media";
+import { isRemotePlaybackActive } from "@/services/connect/remoteSession";
 
 /**
  * 记一次收藏变更
@@ -45,6 +47,9 @@ export const useFavorite = () => {
    */
   const isLiked = (track: Track | null | undefined): boolean => {
     if (!track) return false;
+    if (isRemotePlaybackActive() && useMediaStore().track?.id === track.id) {
+      return Boolean(track.favorite);
+    }
     if (track.source === "local") return library.isLiked(track.id);
     if (track.source === "netease") return user.isLiked(track.id);
     if (track.source === "streaming") return streaming.isFavorite(track);
@@ -58,6 +63,9 @@ export const useFavorite = () => {
    */
   const isSupported = (track: Track | null | undefined): boolean => {
     if (!track) return false;
+    if (isRemotePlaybackActive() && useMediaStore().track?.id === track.id) {
+      return true;
+    }
     if (track.source === "local") return true;
     if (track.source === "netease") return user.isLoggedIn;
     if (track.source === "streaming")
@@ -76,6 +84,10 @@ export const useFavorite = () => {
    */
   const toggle = async (track: Track | null | undefined): Promise<void> => {
     if (!track) return;
+    if (isRemotePlaybackActive() && useMediaStore().track?.id === track.id) {
+      await window.api.connect.sendCommand({ action: "toggleLike" });
+      return;
+    }
     if (track.source === "streaming") {
       try {
         const favorite = await streaming.toggleFavorite(track);

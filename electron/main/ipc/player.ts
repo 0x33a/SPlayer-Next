@@ -23,6 +23,7 @@ import { invalidateStreamingSession } from "@main/services/streaming/adapters/re
 import { fetchBytes } from "@main/utils/fetchBytes";
 import { getPlayer, resetPlayer, onPlayerCreated, onPlayerReset } from "@main/services/engine";
 import { playerControl } from "@main/services/playerControl";
+import { connectClient } from "@main/services/connect";
 import {
   cancelPendingReinit,
   pauseForDeviceSwitch,
@@ -1127,9 +1128,54 @@ export const registerPlayerIpc = (): void => {
     sendToMain("player:event", { type });
   });
 
-  // 系统媒体事件处理
+  // 系统媒体事件处理（Connect 远端控制模式下转发到远端设备）
   mediaService.onEvent((event: MediaEvent) => {
     try {
+      if (connectClient.isConnected()) {
+        switch (event.type) {
+          case "Play":
+            void connectClient.sendCommand({ action: "play" });
+            break;
+          case "Pause":
+            void connectClient.sendCommand({ action: "pause" });
+            break;
+          case "Stop":
+            void connectClient.sendCommand({ action: "stop" });
+            break;
+          case "Seek":
+            if (event.positionMs != null) {
+              void connectClient.sendCommand({ action: "seek", positionMs: event.positionMs });
+            }
+            break;
+          case "SetVolume":
+            if (event.volume != null && 0 <= event.volume && event.volume <= 1) {
+              void connectClient.sendCommand({ action: "setVolume", volume: event.volume });
+            }
+            break;
+          case "NextTrack":
+            void connectClient.sendCommand({ action: "next" });
+            break;
+          case "PrevTrack":
+            void connectClient.sendCommand({ action: "prev" });
+            break;
+          case "SetShuffle":
+            if (event.shuffle != null) {
+              void connectClient.sendCommand({
+                action: "setPlayMode",
+                shuffle: event.shuffle ? "on" : "off",
+              });
+            }
+            break;
+          case "SetRepeat":
+            if (event.repeat === "Track") {
+              void connectClient.sendCommand({ action: "setPlayMode", repeat: "one" });
+            } else if (event.repeat === "List") {
+              void connectClient.sendCommand({ action: "setPlayMode", repeat: "list" });
+            }
+            break;
+        }
+        return;
+      }
       const inst = getPlayer();
       switch (event.type) {
         case "Play":

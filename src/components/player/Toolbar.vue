@@ -144,6 +144,7 @@ const onMoreMenuSelect = (key: string): void => {
     >
       <template #icon><IconLucideCaptions /></template>
     </SButton>
+    <ConnectPopover :cover="cover" />
     <!-- 私人 FM 模式调整 -->
     <SButton
       v-if="status.fmMode"

@@ -21,6 +21,8 @@ type NowPlayingEvents = {
   "lyric-offset-change": [NowPlayingLyricOffsetSync];
   /** 当前曲目喜欢状态变化 */
   "like-state-change": [{ liked: boolean }];
+  /** 低频状态锚点变化（不含高频 position 轮询） */
+  "state-change": [];
 };
 
 /** 当前歌曲轻量信息 */
@@ -130,6 +132,7 @@ export const update = (track: Track | null, lyric: LyricLine[], source: LyricDat
     });
   }
   emitter.emit("lyric-change", snapshot());
+  emitter.emit("state-change");
 };
 
 /**
@@ -156,6 +159,7 @@ export const onPosition = (positionMs: number, isPlaying: boolean): void => {
  * @param state - 引擎播放状态（idle/loading/playing/paused/stopped）
  */
 export const onPlayStateChange = (state: PlayerState): void => {
+  const prevState = playState;
   playState = state;
   playing = state === "playing";
   emitter.emit("position-sync", {
@@ -166,6 +170,26 @@ export const onPlayStateChange = (state: PlayerState): void => {
     // 暂停态接收端不补偿延迟，恢复态不能用陈旧时间戳，故取当前时刻
     sendTimestamp: Date.now(),
   });
+  if (prevState !== state) {
+    emitter.emit("state-change");
+  }
+};
+
+/**
+ * 同步显式定位后的权威位置锚点（仅在用户或外部 seek 完成后触发，用于低频状态同步）
+ * @param positionMs - 定位后的播放位置（毫秒）
+ */
+export const onSeekAnchor = (positionMs: number): void => {
+  lastPosition = positionMs;
+  lastPositionAt = Date.now();
+  emitter.emit("position-sync", {
+    position: lastPosition,
+    playing,
+    state: playState,
+    speed: playSpeed,
+    sendTimestamp: lastPositionAt,
+  });
+  emitter.emit("state-change");
 };
 
 /**
@@ -183,6 +207,7 @@ export const onSpeedChange = (speed: number): void => {
     speed: playSpeed,
     sendTimestamp: lastPositionAt || Date.now(),
   });
+  emitter.emit("state-change");
 };
 
 /**
@@ -199,6 +224,7 @@ export const onLikeStateChange = (liked: boolean): void => {
   if (currentLiked === liked) return;
   currentLiked = liked;
   emitter.emit("like-state-change", { liked });
+  emitter.emit("state-change");
 };
 
 /**
@@ -221,6 +247,7 @@ export const setLyricOffset = (trackId: string, offsetMs: number): void => {
   if (currentTrack && currentTrack.id === trackId) {
     currentLyricOffsetMs = value;
     emitter.emit("lyric-offset-change", { trackId, offsetMs: value });
+    emitter.emit("state-change");
   }
 };
 
@@ -274,6 +301,7 @@ export const clear = (): void => {
   }
   emitter.emit("lyric-change", snapshot());
   emitter.emit("lyric-offset-change", { trackId: null, offsetMs: 0 });
+  emitter.emit("state-change");
 };
 
 /** 订阅歌曲切换 */
@@ -308,4 +336,14 @@ export const onLikeStateChangeEvent = (
 ): (() => void) => {
   emitter.on("like-state-change", listener);
   return () => emitter.off("like-state-change", listener);
+};
+
+/**
+ * 订阅低频播放状态锚点变化（不包含高频 position 轮询）
+ * @param listener - 状态变化回调
+ * @returns 取消订阅函数
+ */
+export const onStateChange = (listener: () => void): (() => void) => {
+  emitter.on("state-change", listener);
+  return () => emitter.off("state-change", listener);
 };

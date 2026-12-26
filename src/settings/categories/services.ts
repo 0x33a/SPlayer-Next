@@ -3,6 +3,8 @@ import { useSettingsStore } from "@/stores/settings";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
 import ExternalApiStatusCard from "@/components/settings/custom/ExternalApiStatusCard.vue";
+import ConnectStatusCard from "@/components/settings/custom/ConnectStatusCard.vue";
+import ConnectTrustedDevices from "@/components/settings/custom/ConnectTrustedDevices.vue";
 import LastfmPanel from "@/components/settings/custom/LastfmPanel.vue";
 import IconLucideGlobe from "~icons/lucide/globe";
 
@@ -144,6 +146,49 @@ const servicesCategory: SettingCategory = {
               type: "switch",
               binding: { store: "settings", path: "system.lastfm.loveSync" },
               defaultValue: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      id: "connect",
+      tag: { text: "Beta" },
+      items: [
+        {
+          key: "connectStatusCard",
+          type: "custom",
+          component: ConnectStatusCard,
+          fullWidth: true,
+          searchable: false,
+        },
+        {
+          key: "connectEnabled",
+          type: "switch",
+          binding: { store: "settings", path: "system.connect.enabled" },
+          defaultValue: false,
+          children: [
+            {
+              key: "connectDeviceName",
+              type: "text",
+              binding: { store: "settings", path: "system.connect.deviceName" },
+              defaultValue: "",
+              placeholderKey: "settings.connectDeviceName.placeholder",
+            },
+            {
+              key: "connectPort",
+              type: "number",
+              binding: { store: "settings", path: "system.connect.port" },
+              min: 1024,
+              max: 65535,
+              defaultValue: 14560,
+            },
+            {
+              key: "connectTrustedDevices",
+              type: "custom",
+              component: ConnectTrustedDevices,
+              fullWidth: true,
+              searchable: false,
             },
           ],
         },

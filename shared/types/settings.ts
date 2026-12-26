@@ -263,6 +263,16 @@ export interface McpSettings {
   accessKey: string;
 }
 
+/** SPlayer Connect 局域网遥控与接力配置 */
+export interface ConnectSettings {
+  /** 服务开关 */
+  enabled: boolean;
+  /** 局域网 HTTP/WS 监听端口 */
+  port: number;
+  /** 自定义设备显示名称，留空使用系统主机名 */
+  deviceName: string;
+}
+
 /** 网络代理协议 */
 export type NetworkProxyProtocol = "off" | "http" | "https" | "socks5";
 
@@ -480,6 +490,8 @@ export interface SystemConfig {
   externalApi: ExternalApiSettings;
   /** AI 集成使用的 MCP 服务 */
   mcp: McpSettings;
+  /** 局域网 SPlayer Connect 服务 */
+  connect: ConnectSettings;
   /** 应用更新配置 */
   update: AppUpdateSettings;
   /** 系统配置 */

@@ -881,6 +881,7 @@
       "musicSpectrum": "Music Spectrum",
       "discord": "Discord RPC",
       "lastfm": "Last.fm",
+      "connect": "SPlayer Connect",
       "externalApi": "External API",
       "mcp": "MCP",
       "aiModel": "AI Models",
@@ -2121,6 +2122,32 @@
       "label": "Listen port",
       "description": "TCP port for the external API (1024–65535)"
     },
+    "connect": {
+      "restart": "Restart server",
+      "restarted": "Connect server restarted",
+      "portInUse": "Port {port} is already in use, pick another",
+      "running": "Server is running",
+      "stopped": "Server not running",
+      "clients": "{count} device(s) connected",
+      "noTrustedDevices": "No trusted devices yet",
+      "online": "Online",
+      "lastSeen": "Last seen: {time}",
+      "revoke": "Revoke",
+      "revoked": "Revoked {name}"
+    },
+    "connectEnabled": {
+      "label": "Enable LAN Connect",
+      "description": "Allow other SPlayer desktop clients on your LAN to discover, pair, remote-control, and hand off playback"
+    },
+    "connectDeviceName": {
+      "label": "Device name",
+      "description": "Leave empty to use the system hostname",
+      "placeholder": "Use system hostname"
+    },
+    "connectPort": {
+      "label": "Listen port",
+      "description": "Dedicated LAN HTTP/WebSocket port isolated from External API and MCP"
+    },
     "externalApi": {
       "restart": "Restart server",
       "restarted": "Server restarted",
@@ -2643,6 +2670,62 @@
       "trackNumber": "Track No.",
       "discNumber": "Disc No.",
       "lyrics": "Embedded Lyrics"
+    }
+  },
+  "connect": {
+    "title": "Connect to a device",
+    "refresh": "Refresh devices",
+    "noDevices": "No other SPlayer devices found on your LAN",
+    "paired": "Paired",
+    "unpaired": "Not paired",
+    "activeRemote": "Controlling playback",
+    "reconnecting": "Reconnecting",
+    "disconnect": "Disconnect",
+    "modeControl": "Control only",
+    "modeTransfer": "Transfer",
+    "bannerPlayingOn": "Playing on {name}",
+    "bannerReconnecting": "Reconnecting to {name}",
+    "connectedTo": "Connected to {name}",
+    "transferSuccess": "Transferred playback to {name}",
+    "transferFailed": "Transfer failed, keeping local playback",
+    "connectFailed": "Failed to connect to device",
+    "commandFailed": "Remote command failed",
+    "disconnectedUnexpected": "Remote device disconnected, paused safely",
+    "pair": {
+      "showCode": "Pair code",
+      "dialogTitle": "Device pairing",
+      "tabShow": "Show code",
+      "tabEnter": "Enter code",
+      "regenerate": "Regenerate",
+      "expiresIn": "Expires in {seconds}s",
+      "expired": "Pairing code expired",
+      "locked": "Too many failed attempts, code invalidated",
+      "invalidRemaining": "Incorrect code, {count} attempt(s) remaining",
+      "invalidInput": "Enter a valid host, port, and 6-digit code",
+      "invalidUri": "Could not parse pairing link",
+      "uriLabel": "Paste pairing link (optional)",
+      "hostLabel": "Host",
+      "portLabel": "Port",
+      "codeLabel": "6-digit code",
+      "confirm": "Pair",
+      "incomingTitle": "Pairing request",
+      "incomingDesc": "{name} wants to pair with this device. Verify the 6-digit code below",
+      "allow": "Allow",
+      "reject": "Reject",
+      "waitingApproval": "Waiting for approval, verify code: {code}",
+      "codeHint": "Code {code}",
+      "success": "Paired with {name}",
+      "rejected": "Pairing request was rejected",
+      "failed": "Pairing failed"
+    },
+    "unavailable": {
+      "local": "Local files are not supported across devices",
+      "streaming_unmatched": "Target device does not have the same streaming server configured",
+      "platform_unavailable": "Target device does not support this plugin source",
+      "no_permission": "Target device does not have playback permission",
+      "failed": "Target device failed to resolve or play track",
+      "skipped": "Skipped \"{title}\": {reason}",
+      "notice": "Cannot play \"{title}\": {reason}"
     }
   }
 }

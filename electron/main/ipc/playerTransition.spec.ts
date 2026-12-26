@@ -67,6 +67,9 @@ vi.mock("@main/services/engine", () => {
 vi.mock("@main/services/playerControl", () => ({
   playerControl: { syncQueueIndex: vi.fn() },
 }));
+vi.mock("@main/services/connect", () => ({
+  connectClient: { isConnected: () => false, sendCommand: vi.fn() },
+}));
 vi.mock("@main/utils/paths", () => ({ vocalModelDir: "model" }));
 vi.mock("@main/services/vocalBalance/assets", () => ({
   hasVocalModels: async () => true,

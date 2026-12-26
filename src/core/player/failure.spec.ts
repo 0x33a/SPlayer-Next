@@ -162,6 +162,11 @@ beforeEach(() => {
         pause: mocks.pause,
         transitionPrepared: mocks.transition,
       },
+      connect: {
+        reportTrackUnavailable: vi.fn(),
+        notifyQueueChanged: vi.fn(),
+        sendCommand: vi.fn().mockResolvedValue({ ok: true }),
+      },
     },
   });
 });
