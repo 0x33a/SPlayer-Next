@@ -31,6 +31,13 @@ const buttonType = computed<"default" | "cover" | "primary">(() =>
   connect.isRemote ? "primary" : "default",
 );
 
+/** 过滤掉当前已连接的远端设备，避免在顶栏和列表中重复显示 */
+const otherDiscoveredDevices = computed(() =>
+  connect.isRemote && connect.targetDevice
+    ? connect.discoveredDevices.filter((device) => device.id !== connect.targetDevice?.id)
+    : connect.discoveredDevices,
+);
+
 /** 打开弹窗时刷新局域网发现 */
 watch(open, (value) => {
   if (value) void refresh();
@@ -203,17 +210,20 @@ const enableService = async (): Promise<void> => {
       </div>
 
       <!-- 局域网发现列表 -->
-      <div class="max-h-72 overflow-y-auto p-2 flex flex-col gap-1">
+      <div
+        v-if="!connect.isRemote || otherDiscoveredDevices.length > 0"
+        class="max-h-72 overflow-y-auto p-2 flex flex-col gap-1"
+      >
         <div
-          v-if="connect.discoveredDevices.length === 0"
+          v-if="!connect.isRemote && otherDiscoveredDevices.length === 0"
           class="px-2 py-6 text-center text-xs text-on-surface-variant"
         >
           {{ t("connect.noDevices") }}
         </div>
         <div
-          v-for="device in connect.discoveredDevices"
+          v-for="device in otherDiscoveredDevices"
           :key="device.id"
-          class="flex flex-col gap-1.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-on-surface/5"
+          class="flex flex-col gap-1.5 rounded-lg overflow-hidden px-2.5 py-2 transition-colors hover:bg-on-surface/5"
         >
           <button
             type="button"
@@ -227,24 +237,27 @@ const enableService = async (): Promise<void> => {
             <IconLucideLaptop v-else class="size-4 shrink-0 text-on-surface-variant" />
             <div class="min-w-0 flex-1">
               <div class="truncate text-sm font-medium">{{ device.name }}</div>
-              <div class="truncate text-xs text-on-surface-variant/75 tabular-nums">
-                {{ device.host }}:{{ device.port }} ·
-                {{
-                  device.paired
-                    ? t("connect.paired")
-                    : connect.pairingDeviceId === device.id &&
-                        connect.pairingHandshakeState === "waiting"
-                      ? t("connect.pair.handshakeWaitingShort")
-                      : t("connect.unpaired")
-                }}
+              <div
+                class="flex items-center justify-between gap-2 text-xs text-on-surface-variant/75"
+              >
+                <span class="truncate font-mono tabular-nums">
+                  {{ device.host }}:{{ device.port }}
+                </span>
+                <span class="shrink-0">
+                  {{
+                    device.paired
+                      ? t("connect.paired")
+                      : connect.pairingDeviceId === device.id &&
+                          connect.pairingHandshakeState === "waiting"
+                        ? t("connect.pair.handshakeWaitingShort")
+                        : t("connect.unpaired")
+                  }}
+                </span>
               </div>
             </div>
           </button>
 
-          <div
-            v-if="device.paired && connect.targetDevice?.id !== device.id"
-            class="flex items-center gap-1.5 pl-6"
-          >
+          <div v-if="device.paired" class="flex items-center gap-1.5 pl-6">
             <SButton size="small" variant="secondary" @click="onConnectMode(device, 'control')">
               {{ t("connect.modeControl") }}
             </SButton>

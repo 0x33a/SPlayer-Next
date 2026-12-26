@@ -56,7 +56,7 @@ const respond = (approved: boolean): void => {
         }}
       </p>
       <div
-        class="rounded-xl bg-on-surface/6 border border-solid border-outline-variant/15 px-6 py-3 text-3xl font-bold tracking-[0.28em] tabular-nums"
+        class="rounded-xl bg-on-surface/6 px-6 py-3 font-mono text-3xl font-bold tracking-[0.28em] tabular-nums"
       >
         {{ connect.pendingPairRequest.verifyCode }}
       </div>

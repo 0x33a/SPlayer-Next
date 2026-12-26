@@ -31,6 +31,11 @@ const tabs = computed(() => [
   { key: "enter", label: t("connect.pair.tabEnter") },
 ]);
 
+/** 握手是否已中止（被拒绝、过期或出错），中止时将重发请求提升为主操作 */
+const isHandshakeStopped = computed(() =>
+  ["rejected", "expired", "error"].includes(connect.pairingHandshakeState),
+);
+
 /** 弹窗标题：针对局域网设备握手时显示目标设备名 */
 const dialogTitle = computed(() =>
   connect.pairingTarget
@@ -240,18 +245,22 @@ onBeforeUnmount(() => {
   <SDialog v-model:open="connect.pairCodeOpen" :title="dialogTitle" width="420px">
     <!-- 面向已发现设备的握手 + 6 位配对码视图 -->
     <div v-if="connect.pairingTarget" class="flex flex-col gap-3.5">
-      <div
-        class="flex flex-col gap-1 rounded-xl bg-on-surface/4 border border-solid border-outline-variant/15 px-4 py-3"
-      >
-        <div class="flex items-center justify-between gap-2">
-          <span class="truncate text-sm font-medium text-on-surface">
-            {{ connect.pairingTarget.name }}
-          </span>
-          <span class="shrink-0 text-xs text-on-surface-variant tabular-nums">
-            {{ connect.pairingTarget.host }}:{{ connect.pairingTarget.port }}
-          </span>
+      <div class="flex flex-col gap-1 rounded-xl bg-on-surface/4 px-3.5 py-2.5">
+        <div class="text-xs text-on-surface-variant font-mono tabular-nums">
+          {{ connect.pairingTarget.host }}:{{ connect.pairingTarget.port }}
         </div>
-        <div class="text-xs leading-relaxed text-on-surface-variant">
+        <div
+          class="text-xs leading-relaxed"
+          :class="
+            connect.pairingHandshakeState === 'error'
+              ? 'text-error'
+              : connect.pairingHandshakeState === 'rejected' ||
+                  connect.pairingHandshakeState === 'expired'
+                ? 'text-amber-500'
+                : 'text-on-surface-variant'
+          "
+          :role="connect.pairingHandshakeState === 'error' ? 'alert' : undefined"
+        >
           <template v-if="connect.pairingHandshakeState === 'sending'">
             {{ t("connect.pair.handshakeSending") }}
           </template>
@@ -279,11 +288,22 @@ onBeforeUnmount(() => {
       </SFormItem>
 
       <div class="flex gap-2.5 pt-1">
-        <SButton class="flex-1" variant="secondary" @click="resendTargetRequest">
+        <SButton
+          class="flex-1"
+          :type="isHandshakeStopped ? 'primary' : 'default'"
+          :variant="isHandshakeStopped ? 'filled' : 'secondary'"
+          @click="resendTargetRequest"
+        >
           <template #icon><IconLucideRefreshCw /></template>
           {{ t("connect.pair.resendRequest") }}
         </SButton>
-        <SButton class="flex-1" type="primary" :loading="submitting" @click="submitTargetCode">
+        <SButton
+          class="flex-1"
+          :type="isHandshakeStopped ? 'default' : 'primary'"
+          :variant="isHandshakeStopped ? 'secondary' : 'filled'"
+          :loading="submitting"
+          @click="submitTargetCode"
+        >
           {{ t("connect.pair.confirm") }}
         </SButton>
       </div>
@@ -296,7 +316,7 @@ onBeforeUnmount(() => {
       <div v-if="activeTab === 'show'" class="flex flex-col items-center gap-3">
         <div
           v-if="!connect.serverStatus.listening"
-          class="flex w-full flex-col items-center gap-3 rounded-xl bg-on-surface/4 border border-solid border-outline-variant/15 px-5 py-6 text-center"
+          class="flex w-full flex-col items-center gap-3 rounded-xl bg-on-surface/4 px-5 py-6 text-center"
         >
           <div class="text-sm font-medium text-on-surface">
             {{ t("connect.serviceOffTitle") }}
@@ -305,7 +325,7 @@ onBeforeUnmount(() => {
             {{ t("connect.serviceOffDesc") }}
           </p>
           <div class="flex w-full gap-2 pt-1">
-            <SButton class="flex-1" variant="secondary" @click="openConnectSettings">
+            <SButton class="flex-1" variant="ghost" @click="openConnectSettings">
               {{ t("connect.openSettings") }}
             </SButton>
             <SButton class="flex-1" type="primary" :loading="enabling" @click="enableAndGenerate">
@@ -319,21 +339,25 @@ onBeforeUnmount(() => {
               <img :src="qrDataUrl" alt="Connect QR" class="block size-44" />
             </div>
             <div class="flex items-center gap-2">
-              <span class="text-2xl font-bold tracking-[0.28em] tabular-nums">
+              <span class="font-mono text-2xl font-bold tracking-[0.28em] tabular-nums">
                 {{ connect.pairCodeInfo.code }}
               </span>
               <SButton variant="ghost" circle size="small" @click="copy(connect.pairCodeInfo.code)">
                 <template #icon><IconLucideCopy /></template>
               </SButton>
             </div>
-            <div class="text-xs text-on-surface-variant tabular-nums">
-              {{ connect.pairCodeInfo.host }}:{{ connect.pairCodeInfo.port }} ·
-              {{ t("connect.pair.expiresIn", { seconds: remainingSec }) }}
+            <div
+              class="flex items-center justify-center gap-3 text-xs text-on-surface-variant tabular-nums"
+            >
+              <span class="font-mono">
+                {{ connect.pairCodeInfo.host }}:{{ connect.pairCodeInfo.port }}
+              </span>
+              <span>{{ t("connect.pair.expiresIn", { seconds: remainingSec }) }}</span>
             </div>
           </template>
           <div
             v-else
-            class="w-full rounded-xl bg-on-surface/4 border border-solid border-outline-variant/15 py-8 text-center text-sm text-on-surface-variant"
+            class="w-full rounded-xl bg-on-surface/4 py-8 text-center text-sm text-on-surface-variant"
           >
             {{ t("connect.pair.expired") }}
           </div>
