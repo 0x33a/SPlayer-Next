@@ -2,10 +2,13 @@ import { Hono } from "hono";
 import { z, ZodError } from "zod/v4";
 import type {
   ConnectDeviceInfo,
+  ConnectDiscoveredDevice,
   ConnectLyricSnapshot,
   ConnectQueueSnapshot,
   ConnectStateSnapshot,
+  ConnectTrustedDevice,
 } from "@shared/types/connect";
+import { CONNECT_PROTOCOL_VERSION } from "@shared/types/connect";
 import type { OnlineSearchOptions, OnlineSearchResult } from "@shared/types/music";
 import type { Track } from "@shared/types/player";
 import type { ConnectAuthManager } from "./auth";
@@ -19,7 +22,23 @@ export interface ConnectRoutesDeps {
   getLyricSnapshot: () => ConnectLyricSnapshot;
   searchOnline: (options: OnlineSearchOptions) => Promise<OnlineSearchResult>;
   searchLibrary: (query: string, limit: number) => { total: number; tracks: Track[] };
+  /** 收到已认证对端发来的反向互信凭据后触发 */
+  onReciprocalPaired?: (device: ConnectDiscoveredDevice) => void;
 }
+
+const reciprocalPairBodySchema = z.object({
+  token: z.string().min(16).max(512),
+  host: z.string().min(1).max(255).optional(),
+  port: z.number().int().min(1).max(65535),
+  device: z.object({
+    id: z.string().min(1).max(128),
+    name: z.string().min(1).max(128),
+    type: z.enum(["desktop", "web", "mobile"]),
+    protocolVersion: z.number().int().min(1).optional(),
+    appVersion: z.string().max(64).optional(),
+    authRequired: z.boolean().optional(),
+  }),
+});
 
 const pairRequestBodySchema = z.object({
   clientId: z.string().min(1).max(128),
@@ -82,8 +101,50 @@ export const buildConnectRoutes = (deps: ConnectRoutesDeps): Hono => {
   api.use("/*", async (c, next) => {
     const trusted = deps.auth.verifyAuthHeader(c.req.header("authorization"));
     if (!trusted) return c.json({ error: "unauthorized" }, 401);
+    c.set("trustedDevice" as never, trusted as never);
     await next();
     return;
+  });
+
+  // 双向互信：已通过 Bearer Token 认证的对端可顺带交换独立反向 Token
+  api.post("/pair/reciprocal", async (c) => {
+    const trusted = c.get("trustedDevice" as never) as ConnectTrustedDevice | undefined;
+    const body = await c.req.json().catch(() => null);
+    const parsed = reciprocalPairBodySchema.safeParse(body);
+    if (!parsed.success) return c.json({ error: "invalid reciprocal pair payload" }, 400);
+    if (!trusted || trusted.id !== parsed.data.device.id) {
+      return c.json({ error: "device identity mismatch" }, 403);
+    }
+
+    const incoming = (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)
+      ?.incoming;
+    const rawRemote = incoming?.socket?.remoteAddress;
+    const remoteHost = rawRemote?.startsWith("::ffff:") ? rawRemote.slice(7) : rawRemote;
+    const host = remoteHost && remoteHost !== "::1" ? remoteHost : (parsed.data.host ?? "");
+    if (!host) return c.json({ error: "missing peer host" }, 400);
+
+    const now = Date.now();
+    deps.auth.saveOutgoingToken({
+      deviceId: parsed.data.device.id,
+      deviceName: parsed.data.device.name,
+      host,
+      port: parsed.data.port,
+      token: parsed.data.token,
+      pairedAt: now,
+    });
+    deps.onReciprocalPaired?.({
+      id: parsed.data.device.id,
+      name: parsed.data.device.name,
+      type: parsed.data.device.type,
+      host,
+      port: parsed.data.port,
+      protocolVersion: parsed.data.device.protocolVersion ?? CONNECT_PROTOCOL_VERSION,
+      authRequired: parsed.data.device.authRequired ?? true,
+      lastSeenAt: now,
+      paired: true,
+      online: true,
+    });
+    return c.json({ ok: true });
   });
 
   api.get("/state", (c) => c.json(deps.buildStateSnapshot()));

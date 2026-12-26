@@ -62,6 +62,7 @@ export const describeConnectNetworkError = (target: string, error: unknown): str
 export const createConnectClient = (options: {
   auth: ConnectAuthManager;
   getSelfIdentity: () => { clientId: string; clientName: string; clientPort?: number };
+  getSelfInfo?: () => ConnectDeviceInfo | null;
   onStateChanged: (state: ConnectClientState) => void;
   onRemoteEvent: (event: ConnectWsServerMessage) => void;
   onOutgoingPaired?: (device: ConnectDiscoveredDevice) => void;
@@ -266,6 +267,19 @@ export const createConnectClient = (options: {
             settled = true;
             resolve({ ...state });
           }
+          // 对旧版已单向配对设备在重连成功后静默升级为双向信任
+          if (options.getSelfIdentity().clientPort && !options.auth.hasIncomingTrust(device.id)) {
+            void offerReciprocalTrust(
+              {
+                id: device.id,
+                name: device.name,
+                type: device.type,
+                host: device.host,
+                port: device.port,
+              },
+              token,
+            );
+          }
           return;
         }
 
@@ -436,7 +450,54 @@ export const createConnectClient = (options: {
     );
   };
 
-  /** 路径 A：轮询目标设备的审批结果，通过后保存 Token */
+  /**
+   * 配对或重连成功后向对端静默交换独立反向 Bearer Token，建立双向信任
+   * 对端未开启服务或为旧版不支持该端点时静默忽略，不阻断主流程
+   */
+  const offerReciprocalTrust = async (
+    peer: {
+      id: string;
+      name: string;
+      type: ConnectDiscoveredDevice["type"];
+      host: string;
+      port: number;
+    },
+    tokenForPeer: string,
+  ): Promise<void> => {
+    const selfPort = options.getSelfIdentity().clientPort;
+    const selfInfo = options.getSelfInfo?.();
+    if (!selfPort || !selfInfo) return;
+    const reverseToken = options.auth.issueTokenForPeer({
+      id: peer.id,
+      name: peer.name,
+      type: peer.type,
+    });
+    try {
+      await requestJson<{ ok: boolean }>(
+        `${baseUrl(peer.host, peer.port)}/pair/reciprocal`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            token: reverseToken,
+            port: selfPort,
+            device: {
+              id: selfInfo.id,
+              name: selfInfo.name,
+              type: selfInfo.type,
+              protocolVersion: selfInfo.protocolVersion,
+              appVersion: selfInfo.appVersion,
+              authRequired: selfInfo.authRequired,
+            },
+          }),
+        },
+        tokenForPeer,
+      );
+    } catch {
+      // 对端为旧版本或暂不可达时静默忽略
+    }
+  };
+
+  /** 路径 A：轮询目标设备的审批结果，通过后保存 Token 并自动交换双向信任 */
   const confirmPairRequest = async (
     device: ConnectDiscoveredDevice,
     requestId: string,
@@ -470,11 +531,21 @@ export const createConnectClient = (options: {
         paired: true,
         online: true,
       });
+      void offerReciprocalTrust(
+        {
+          id: res.device.id,
+          name: res.device.name,
+          type: res.device.type,
+          host: device.host,
+          port: device.port,
+        },
+        res.token,
+      );
     }
     return res;
   };
 
-  /** 路径 B：使用 6 位配对码完成配对并保存 Token */
+  /** 路径 B：使用 6 位配对码完成配对并保存 Token，同时自动交换双向信任 */
   const pairWithCode = async (
     input: ConnectPairWithCodeInput,
   ): Promise<ConnectPairConfirmResponse> => {
@@ -509,14 +580,24 @@ export const createConnectClient = (options: {
         id: res.device.id,
         name: res.device.name,
         type: res.device.type,
-        host: input.host,
-        port: input.port,
+        host,
+        port,
         protocolVersion: res.device.protocolVersion,
         authRequired: res.device.authRequired,
         lastSeenAt: Date.now(),
         paired: true,
         online: true,
       });
+      void offerReciprocalTrust(
+        {
+          id: res.device.id,
+          name: res.device.name,
+          type: res.device.type,
+          host,
+          port,
+        },
+        res.token,
+      );
     }
     return res;
   };

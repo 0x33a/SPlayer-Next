@@ -229,4 +229,47 @@ describe("Connect 配对与 Token 管理", () => {
       }),
     ).toEqual({ status: "expired" });
   });
+
+  it("合并入站与出站已配对设备标记信任方向，吊销时双向清除", () => {
+    const auth = createConnectAuthManager(makeStorageFile(), { getSelfInfo: () => selfInfo });
+    // 仅入站
+    auth.issueTokenForPeer({ id: "in-only", name: "In Only", type: "desktop" });
+    // 仅出站
+    auth.saveOutgoingToken({
+      deviceId: "out-only",
+      deviceName: "Out Only",
+      host: "192.168.2.10",
+      port: 14560,
+      token: "t".repeat(40),
+      pairedAt: 100,
+    });
+    // 双向
+    auth.issueTokenForPeer({ id: "both", name: "Both", type: "desktop" });
+    auth.saveOutgoingToken({
+      deviceId: "both",
+      deviceName: "Both",
+      host: "192.168.2.20",
+      port: 14560,
+      token: "b".repeat(40),
+      pairedAt: 200,
+    });
+
+    const list = auth.listTrustedDevices();
+    expect(list.find((d) => d.id === "in-only")?.direction).toBe("incoming");
+    expect(list.find((d) => d.id === "out-only")).toMatchObject({
+      direction: "outgoing",
+      host: "192.168.2.10",
+      port: 14560,
+    });
+    expect(list.find((d) => d.id === "both")?.direction).toBe("mutual");
+    expect(auth.hasIncomingTrust("both")).toBe(true);
+    expect(auth.hasIncomingTrust("out-only")).toBe(false);
+
+    expect(auth.revokeDevice("both")).toBe(true);
+    expect(auth.isOutgoingPaired("both")).toBe(false);
+    expect(auth.hasIncomingTrust("both")).toBe(false);
+
+    expect(auth.revokeDevice("out-only")).toBe(true);
+    expect(auth.isOutgoingPaired("out-only")).toBe(false);
+  });
 });

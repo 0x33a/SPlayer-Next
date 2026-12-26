@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ConnectTrustDirection } from "@shared/types/connect";
 import { useConnectStore } from "@/stores/connect";
 import { toast } from "@/composables/useToast";
 import IconLucideTrash2 from "~icons/lucide/trash-2";
@@ -9,6 +10,13 @@ defineOptions({ inheritAttrs: false });
 
 const { t } = useI18n();
 const connect = useConnectStore();
+
+/** 获取信任方向文案 */
+const directionLabel = (direction?: ConnectTrustDirection): string => {
+  if (direction === "mutual") return t("settings.connect.directionMutual");
+  if (direction === "outgoing") return t("settings.connect.directionOutgoing");
+  return t("settings.connect.directionIncoming");
+};
 
 /** 格式化最近活跃时间戳 */
 const formatTime = (ms: number): string => {
@@ -52,12 +60,25 @@ const revoke = async (deviceId: string, name: string): Promise<void> => {
           <div class="flex items-center gap-2">
             <span class="truncate text-sm font-medium">{{ device.name }}</span>
             <span
+              class="shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-none"
+              :class="
+                device.direction === 'mutual'
+                  ? 'bg-primary/14 text-primary'
+                  : 'bg-on-surface/8 text-on-surface-variant'
+              "
+            >
+              {{ directionLabel(device.direction) }}
+            </span>
+            <span
               v-if="device.online"
               class="size-2 shrink-0 rounded-full bg-green-500"
               :title="t('settings.connect.online')"
             />
           </div>
           <div class="truncate text-xs text-on-surface-variant/75 tabular-nums">
+            <span v-if="device.host && device.port" class="font-mono">
+              {{ device.host }}:{{ device.port }} ·
+            </span>
             {{ t("settings.connect.lastSeen", { time: formatTime(device.lastSeenAt) }) }}
           </div>
         </div>

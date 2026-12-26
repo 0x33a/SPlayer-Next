@@ -115,15 +115,24 @@ const authManager = createConnectAuthManager(path.join(configDir, "connect.json"
   onPairRequest: (event) => broadcast("connect:pairRequest", event),
   onPairRequestClosed: (requestId) => broadcast("connect:pairRequestClosed", requestId),
   onTrustedDevicesChanged: (devices) => broadcast("connect:trustedDevices", enrichTrusted(devices)),
-  onDeviceRevoked: (deviceId) => wsHub.kickDevice(deviceId),
+  onDeviceRevoked: (deviceId) => {
+    wsHub.kickDevice(deviceId);
+    if (connectClient.getState().target?.id === deviceId) {
+      void connectClient.disconnect();
+    }
+    publishDevices();
+  },
 });
 
-/** 附加在线状态的已信任设备列表 */
+/** 附加综合在线状态的统一已配对设备列表（入站 WS、当前控制目标或发现池在线） */
 const enrichTrusted = (devices?: ConnectTrustedDevice[]): ConnectTrustedDevice[] => {
-  const online = wsHub.getOnlineClientIds();
-  return (devices ?? authManager.listTrustedDevices(online)).map((item) => ({
+  const onlineIds = wsHub.getOnlineClientIds();
+  const activeTargetId = connectClient.getState().target?.id;
+  if (activeTargetId) onlineIds.add(activeTargetId);
+  for (const d of discovery.getDevices()) onlineIds.add(d.id);
+  return (devices ?? authManager.listTrustedDevices(onlineIds)).map((item) => ({
     ...item,
-    online: online.has(item.id),
+    online: onlineIds.has(item.id),
   }));
 };
 
@@ -223,6 +232,7 @@ export const connectClient = createConnectClient({
     clientName: getDeviceName(),
     ...(runningPort ? { clientPort: runningPort } : {}),
   }),
+  getSelfInfo: () => (runningServer ? getSelfInfo() : null),
   onStateChanged: (state: ConnectClientState) => {
     broadcast("connect:clientState", state);
     publishDevices();
@@ -335,6 +345,10 @@ export const startConnectServer = (): Promise<ConnectServerStatus> =>
       getLyricSnapshot: () => nowPlaying.lyricSnapshot(),
       searchOnline,
       searchLibrary,
+      onReciprocalPaired: (device) => {
+        discovery.upsertDevice(device);
+        publishDevices();
+      },
     });
 
     app.route("/connect/v1", routes);

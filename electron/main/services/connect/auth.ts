@@ -152,16 +152,44 @@ export const createConnectAuthManager = (
     }
   };
 
-  /** 构造不含哈希的已信任设备列表 */
-  const listTrustedDevices = (onlineIds?: ReadonlySet<string>): ConnectTrustedDevice[] =>
-    load().trustedDevices.map((item) => ({
-      id: item.id,
-      name: item.name,
-      type: item.type,
-      pairedAt: item.pairedAt,
-      lastSeenAt: item.lastSeenAt,
-      online: onlineIds?.has(item.id) ?? false,
-    }));
+  /** 合并入站（trustedDevices）与出站（outgoingTokens）构建统一已配对设备列表（不含哈希与明文 Token） */
+  const listTrustedDevices = (onlineIds?: ReadonlySet<string>): ConnectTrustedDevice[] => {
+    const data = load();
+    const map = new Map<string, ConnectTrustedDevice>();
+    for (const item of data.trustedDevices) {
+      map.set(item.id, {
+        id: item.id,
+        name: item.name,
+        type: item.type,
+        pairedAt: item.pairedAt,
+        lastSeenAt: item.lastSeenAt,
+        direction: "incoming",
+        online: onlineIds?.has(item.id) ?? false,
+      });
+    }
+    for (const out of data.outgoingTokens) {
+      const existing = map.get(out.deviceId);
+      if (existing) {
+        existing.direction = "mutual";
+        existing.host = out.host;
+        existing.port = out.port;
+        existing.lastSeenAt = Math.max(existing.lastSeenAt, out.pairedAt);
+      } else {
+        map.set(out.deviceId, {
+          id: out.deviceId,
+          name: out.deviceName || out.deviceId,
+          type: "desktop",
+          pairedAt: out.pairedAt,
+          lastSeenAt: out.pairedAt,
+          direction: "outgoing",
+          host: out.host,
+          port: out.port,
+          online: onlineIds?.has(out.deviceId) ?? false,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  };
 
   /** 签发新 Token 并写入或更新已信任设备记录 */
   const issueTokenForClient = (
@@ -231,15 +259,19 @@ export const createConnectAuthManager = (
   };
 
   /**
-   * 吊销指定已信任设备并触发踢下线回调
+   * 吊销指定已配对设备（同时清除入站信任与出站凭据）并触发踢下线回调
    * @param deviceId - 设备 ID
-   * @returns 是否确实移除了记录
+   * @returns 是否确实移除了任一方向记录
    */
   const revokeDevice = (deviceId: string): boolean => {
     const data = load();
-    const before = data.trustedDevices.length;
+    const beforeIn = data.trustedDevices.length;
+    const beforeOut = data.outgoingTokens.length;
     data.trustedDevices = data.trustedDevices.filter((item) => item.id !== deviceId);
-    if (data.trustedDevices.length === before) return false;
+    data.outgoingTokens = data.outgoingTokens.filter((item) => item.deviceId !== deviceId);
+    if (data.trustedDevices.length === beforeIn && data.outgoingTokens.length === beforeOut) {
+      return false;
+    }
     save(data);
     hooks.onDeviceRevoked?.(deviceId);
     hooks.onTrustedDevicesChanged?.(listTrustedDevices());
@@ -467,6 +499,18 @@ export const createConnectAuthManager = (
     };
   };
 
+  /**
+   * 为刚完成配对的对端签发独立反向 Bearer Token（用于双向信任）
+   * @param peer - 对端设备元数据
+   * @returns 新签发的反向 Bearer Token
+   */
+  const issueTokenForPeer = (peer: { id: string; name: string; type: ConnectDeviceType }): string =>
+    issueTokenForClient(peer.id, peer.name, peer.type);
+
+  /** 判断是否已为指定设备签发入站信任 */
+  const hasIncomingTrust = (deviceId: string): boolean =>
+    load().trustedDevices.some((item) => item.id === deviceId);
+
   /** 保存控制端连接目标设备的 Bearer Token */
   const saveOutgoingToken = (entry: ConnectOutgoingToken): void => {
     const data = load();
@@ -474,6 +518,7 @@ export const createConnectAuthManager = (
     if (index >= 0) data.outgoingTokens[index] = entry;
     else data.outgoingTokens.push(entry);
     save(data);
+    hooks.onTrustedDevicesChanged?.(listTrustedDevices());
   };
 
   /** 读取控制端保存的目标设备 Token */
@@ -485,7 +530,10 @@ export const createConnectAuthManager = (
     const data = load();
     const before = data.outgoingTokens.length;
     data.outgoingTokens = data.outgoingTokens.filter((item) => item.deviceId !== deviceId);
-    if (data.outgoingTokens.length !== before) save(data);
+    if (data.outgoingTokens.length !== before) {
+      save(data);
+      hooks.onTrustedDevicesChanged?.(listTrustedDevices());
+    }
   };
 
   /** 判断指定远端设备是否已配对（存在控制端凭据） */
@@ -520,6 +568,8 @@ export const createConnectAuthManager = (
     saveOutgoingToken,
     getOutgoingToken,
     removeOutgoingToken,
+    issueTokenForPeer,
+    hasIncomingTrust,
     isOutgoingPaired,
     listOutgoingTokens,
     clearEphemeral,

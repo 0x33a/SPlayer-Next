@@ -426,4 +426,88 @@ describe("Connect WebSocket 会话与命令分发", () => {
     expect(confirmJson.token).toBeTruthy();
     expect(closedIds).toContain(reqJson.requestId);
   });
+
+  it("POST /pair/reciprocal 校验 Bearer Token 与设备身份并保存反向互信凭据", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "splayer-connect-srv-recip-"));
+    tempDirs.push(dir);
+    const onReciprocalPaired = vi.fn();
+    const auth = createConnectAuthManager(path.join(dir, "connect.json"), {
+      getSelfInfo: makeSelf,
+    });
+    const routes = buildConnectRoutes({
+      auth,
+      getSelfInfo: makeSelf,
+      buildStateSnapshot: () => makeState(1),
+      getQueueSnapshot: async () => ({
+        queueVersion: 1,
+        tracks: [],
+        total: 0,
+        currentIndex: -1,
+        offset: 0,
+      }),
+      getLyricSnapshot: () => ({ trackId: null, lyric: [], source: null, lyricOffsetMs: 0 }),
+      searchOnline: async (o) => ({
+        platform: o.platform,
+        page: 1,
+        total: 0,
+        hasMore: false,
+        tracks: [],
+      }),
+      searchLibrary: () => ({ total: 0, tracks: [] }),
+      onReciprocalPaired,
+    });
+
+    const tokenForMac = auth.issueTokenForPeer({
+      id: "mac-1",
+      name: "M2Pro",
+      type: "desktop",
+    });
+
+    const unauthRes = await routes.request("/pair/reciprocal", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        token: "r".repeat(32),
+        host: "192.168.2.107",
+        port: 14560,
+        device: { id: "mac-1", name: "M2Pro", type: "desktop" },
+      }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const mismatchRes = await routes.request("/pair/reciprocal", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${tokenForMac}`,
+      },
+      body: JSON.stringify({
+        token: "r".repeat(32),
+        host: "192.168.2.107",
+        port: 14560,
+        device: { id: "other-device", name: "Fake", type: "desktop" },
+      }),
+    });
+    expect(mismatchRes.status).toBe(403);
+
+    const okRes = await routes.request("/pair/reciprocal", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${tokenForMac}`,
+      },
+      body: JSON.stringify({
+        token: "r".repeat(32),
+        host: "192.168.2.107",
+        port: 14560,
+        device: { id: "mac-1", name: "M2Pro", type: "desktop" },
+      }),
+    });
+    expect(okRes.status).toBe(200);
+    expect(auth.isOutgoingPaired("mac-1")).toBe(true);
+    expect(auth.listTrustedDevices().find((d) => d.id === "mac-1")?.direction).toBe("mutual");
+    expect(onReciprocalPaired).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "mac-1", name: "M2Pro", host: "192.168.2.107", port: 14560 }),
+    );
+  });
 });

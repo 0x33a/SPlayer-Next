@@ -75,7 +75,10 @@ export interface ConnectDiscoveredDevice {
   playbackState?: PlayerState;
 }
 
-/** 已信任设备元数据（仅保存摘要，不含明文 Token） */
+/** 配对信任方向：bidirectional=mutual，incoming=仅对方可控本机，outgoing=仅本机可控对方 */
+export type ConnectTrustDirection = "mutual" | "incoming" | "outgoing";
+
+/** 已信任/已配对设备元数据（仅保存摘要，不含明文 Token） */
 export interface ConnectTrustedDevice {
   /** 设备唯一标识 */
   id: string;
@@ -87,6 +90,12 @@ export interface ConnectTrustedDevice {
   pairedAt: number;
   /** 最近活跃时间（毫秒） */
   lastSeenAt: number;
+  /** 信任方向（合并入站与出站后标记） */
+  direction?: ConnectTrustDirection;
+  /** 最近已知地址（出站配对记录提供） */
+  host?: string;
+  /** 最近已知端口（出站配对记录提供） */
+  port?: number;
   /** 是否当前在线 */
   online?: boolean;
 }
