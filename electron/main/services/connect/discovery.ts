@@ -498,10 +498,27 @@ export const createConnectDiscovery = (options: {
   let socket: dgram.Socket | null = null;
   let broadcastSocket: dgram.Socket | null = null;
   let advertising = false;
+  let startPromise: Promise<boolean> | null = null;
+  let broadcastStarting = false;
+  let generation = 0;
+  let lastSendErrorKey: string | null = null;
   let pruneTimer: NodeJS.Timeout | null = null;
   let browseTimer: NodeJS.Timeout | null = null;
   let announceTimer: NodeJS.Timeout | null = null;
   const devices = new Map<string, ConnectDiscoveredDevice>();
+
+  /** 记录去重后的 mDNS 异步发送错误，成功发送后重置 */
+  const handleSendResult = (ifaceLabel: string, error: Error | null): void => {
+    if (!error) {
+      lastSendErrorKey = null;
+      return;
+    }
+    const code = (error as NodeJS.ErrnoException).code ?? error.message;
+    const key = `${ifaceLabel}:${code}`;
+    if (key === lastSendErrorKey) return;
+    lastSendErrorKey = key;
+    connectLog.warn(`mDNS 多播发送失败 (${ifaceLabel}): ${error.message}`);
+  };
 
   /** 广播当前设备列表 */
   const emitDevices = (): void => {
@@ -514,15 +531,23 @@ export const createConnectDiscovery = (options: {
     const targets = iface ? [iface] : listLanAddresses();
     if (targets.length === 0) {
       try {
-        socket.send(packet, 0, packet.length, MDNS_PORT, MDNS_ADDRESS);
-      } catch {}
+        socket.send(packet, 0, packet.length, MDNS_PORT, MDNS_ADDRESS, (error) => {
+          handleSendResult("default", error);
+        });
+      } catch (error) {
+        handleSendResult("default", error instanceof Error ? error : new Error(String(error)));
+      }
       return;
     }
     for (const addr of targets) {
       try {
         socket.setMulticastInterface(addr);
-        socket.send(packet, 0, packet.length, MDNS_PORT, MDNS_ADDRESS);
-      } catch {}
+        socket.send(packet, 0, packet.length, MDNS_PORT, MDNS_ADDRESS, (error) => {
+          handleSendResult(addr, error);
+        });
+      } catch (error) {
+        handleSendResult(addr, error instanceof Error ? error : new Error(String(error)));
+      }
     }
   };
 
@@ -600,10 +625,13 @@ export const createConnectDiscovery = (options: {
 
   /** 启动无冲突的 UDP 14561 子网广播信标套接字 */
   const startBroadcastSocket = (): void => {
-    if (broadcastSocket) return;
+    if (broadcastSocket || broadcastStarting) return;
+    broadcastStarting = true;
+    const currentGen = generation;
     const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
     sock.on("error", (error) => {
       connectLog.warn("UDP 广播发现套接字异常:", error.message);
+      broadcastStarting = false;
       try {
         sock.close();
       } catch {}
@@ -654,6 +682,13 @@ export const createConnectDiscovery = (options: {
       }
     });
     sock.bind(CONNECT_UDP_BROADCAST_PORT, () => {
+      broadcastStarting = false;
+      if (currentGen !== generation) {
+        try {
+          sock.close();
+        } catch {}
+        return;
+      }
       try {
         sock.setBroadcast(true);
       } catch (error) {
@@ -665,28 +700,41 @@ export const createConnectDiscovery = (options: {
     });
   };
 
-  /** 启动 mDNS 与 UDP 广播双通道发现，可同时浏览与按需广播 */
+  /** 启动 mDNS 与 UDP 广播双通道发现，可同时浏览与按需广播，并合并并发启动调用 */
   const start = async (shouldAdvertise: boolean): Promise<boolean> => {
-    advertising = shouldAdvertise;
+    // 只在启用广播时提升状态，避免并发的 start(false) 覆盖已请求的广播
+    if (shouldAdvertise) advertising = true;
     startBroadcastSocket();
     if (socket) {
       if (advertising) announce();
       browse();
       return true;
     }
+    if (startPromise) {
+      const ok = await startPromise;
+      if (ok && shouldAdvertise) announce();
+      return ok;
+    }
 
-    return new Promise((resolve) => {
+    const currentGen = generation;
+    startPromise = new Promise<boolean>((resolve) => {
       const sock = dgram.createSocket({ type: "udp4", reuseAddr: true });
       let settled = false;
+
+      const finish = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        startPromise = null;
+        resolve(ok);
+      };
 
       sock.on("error", (error) => {
         connectLog.warn("mDNS 套接字异常:", error.message);
         if (!settled) {
-          settled = true;
           try {
             sock.close();
           } catch {}
-          resolve(false);
+          finish(false);
         }
       });
 
@@ -714,6 +762,13 @@ export const createConnectDiscovery = (options: {
       });
 
       sock.bind(MDNS_PORT, () => {
+        if (currentGen !== generation) {
+          try {
+            sock.close();
+          } catch {}
+          finish(false);
+          return;
+        }
         const lanAddresses = listLanAddresses();
         let joinedCount = 0;
         for (const addr of lanAddresses) {
@@ -738,6 +793,9 @@ export const createConnectDiscovery = (options: {
           connectLog.warn("配置 mDNS 多播参数失败:", error);
         }
         socket = sock;
+        connectLog.info(
+          `Connect mDNS 发现已启动 (interfaces=${lanAddresses.join(",") || "default"})`,
+        );
         if (!pruneTimer) {
           pruneTimer = setInterval(prune, PRUNE_INTERVAL_MS);
           pruneTimer.unref?.();
@@ -754,12 +812,11 @@ export const createConnectDiscovery = (options: {
         }
         if (advertising) announce();
         browse();
-        if (!settled) {
-          settled = true;
-          resolve(true);
-        }
+        finish(true);
       });
     });
+
+    return startPromise;
   };
 
   /**
@@ -780,6 +837,10 @@ export const createConnectDiscovery = (options: {
 
   /** 停止广播与浏览，发送 goodbye 报文并释放套接字 */
   const stop = (): void => {
+    generation += 1;
+    startPromise = null;
+    broadcastStarting = false;
+    lastSendErrorKey = null;
     if (advertising) announce(0);
     advertising = false;
     if (pruneTimer) {
@@ -850,6 +911,7 @@ export const createConnectDiscovery = (options: {
     resetDevices,
     announce: () => announce(DEFAULT_TTL_SEC),
     getDevices: (): ConnectDiscoveredDevice[] => Array.from(devices.values()),
-    isAdvertising: (): boolean => advertising && socket !== null,
+    isRunning: (): boolean => socket !== null || broadcastSocket !== null,
+    isAdvertising: (): boolean => advertising && (socket !== null || broadcastSocket !== null),
   };
 };

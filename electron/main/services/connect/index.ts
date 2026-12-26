@@ -532,11 +532,12 @@ const FORCE_PROBE_TIMEOUT_MS = 1200;
 export const refreshConnectDiscovery = async (
   force = false,
 ): Promise<ConnectDiscoveredDevice[]> => {
-  if (!discovery.isAdvertising()) {
+  const startedNow = !discovery.isRunning();
+  if (startedNow) {
     await discovery.start(runningServer !== null);
   }
   if (!force) {
-    discovery.browse();
+    if (!startedNow) discovery.browse();
     void probeKnownAndArpHosts(false);
     return getDiscoveredDevices();
   }

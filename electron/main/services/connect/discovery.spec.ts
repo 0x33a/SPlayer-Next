@@ -1,10 +1,20 @@
+import dgram from "node:dgram";
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 
+const loggerMocks = vi.hoisted(() => ({
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+  debug: vi.fn(),
+}));
+
 vi.mock("@main/utils/logger", () => ({
-  connectLog: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  connectLog: loggerMocks,
 }));
 
 import {
+  createConnectDiscovery,
   encodeMdnsQuery,
   encodeMdnsResponse,
   getLanAddress,
@@ -152,5 +162,142 @@ describe("Connect mDNS 编解码", () => {
     ].join("\n");
 
     expect(parseArpNeighbors(arpOutput, ifaces)).toEqual(["192.168.2.1", "192.168.2.107"]);
+  });
+});
+
+describe("Connect mDNS 生命周期与错误处理", () => {
+  const makeMockSocket = () => {
+    let bindCb: (() => void) | null = null;
+    let sendImpl: (
+      buf: Buffer,
+      offset: number,
+      length: number,
+      port: number,
+      address: string,
+      cb?: (error: Error | null) => void,
+    ) => void = (_b, _o, _l, _p, _a, cb) => cb?.(null);
+
+    const sock = Object.assign(new EventEmitter(), {
+      bind: vi.fn((_port: number, cb: () => void) => {
+        bindCb = cb;
+      }),
+      addMembership: vi.fn(),
+      setBroadcast: vi.fn(),
+      setMulticastLoopback: vi.fn(),
+      setMulticastTTL: vi.fn(),
+      setMulticastInterface: vi.fn(),
+      send: vi.fn(
+        (
+          buf: Buffer,
+          offset: number,
+          length: number,
+          port: number,
+          address: string,
+          cb?: (error: Error | null) => void,
+        ) => {
+          sendImpl(buf, offset, length, port, address, cb);
+        },
+      ),
+      close: vi.fn(),
+    });
+
+    return {
+      sock,
+      triggerBind: () => bindCb?.(),
+      setSendImpl: (fn: typeof sendImpl) => {
+        sendImpl = fn;
+      },
+    };
+  };
+
+  it("并发 start(false) 与 start(true) 各只创建一次双通道套接字且保留广播状态", async () => {
+    const broadcastMock = makeMockSocket();
+    const mdnsMock = makeMockSocket();
+    const createSpy = vi
+      .spyOn(dgram, "createSocket")
+      .mockReturnValueOnce(broadcastMock.sock as unknown as dgram.Socket)
+      .mockReturnValueOnce(mdnsMock.sock as unknown as dgram.Socket);
+
+    const discovery = createConnectDiscovery({
+      getSelfInfo: () => ({
+        id: "self-1",
+        name: "Test Mac",
+        type: "desktop",
+        protocolVersion: 1,
+        appVersion: "1.2.1",
+        port: 14560,
+        authRequired: true,
+      }),
+      onDevicesChanged: vi.fn(),
+    });
+
+    const p1 = discovery.start(false);
+    const p2 = discovery.start(true);
+    broadcastMock.triggerBind();
+    mdnsMock.triggerBind();
+    const [r1, r2] = await Promise.all([p1, p2]);
+
+    expect(r1).toBe(true);
+    expect(r2).toBe(true);
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    expect(discovery.isRunning()).toBe(true);
+    expect(discovery.isAdvertising()).toBe(true);
+    discovery.stop();
+  });
+
+  it("bind 未完成时调用 stop() 会立即关闭双通道套接字且不标记为运行中", async () => {
+    const broadcastMock = makeMockSocket();
+    const mdnsMock = makeMockSocket();
+    vi.spyOn(dgram, "createSocket")
+      .mockReturnValueOnce(broadcastMock.sock as unknown as dgram.Socket)
+      .mockReturnValueOnce(mdnsMock.sock as unknown as dgram.Socket);
+
+    const discovery = createConnectDiscovery({
+      getSelfInfo: () => null,
+      onDevicesChanged: vi.fn(),
+    });
+
+    const p = discovery.start(false);
+    discovery.stop();
+    broadcastMock.triggerBind();
+    mdnsMock.triggerBind();
+
+    expect(await p).toBe(false);
+    expect(broadcastMock.sock.close).toHaveBeenCalledTimes(1);
+    expect(mdnsMock.sock.close).toHaveBeenCalledTimes(1);
+    expect(discovery.isRunning()).toBe(false);
+  });
+
+  it("异步发送失败日志按接口与错误码去重并在发送成功后重置", async () => {
+    const broadcastMock = makeMockSocket();
+    const mdnsMock = makeMockSocket();
+    vi.spyOn(dgram, "createSocket")
+      .mockReturnValueOnce(broadcastMock.sock as unknown as dgram.Socket)
+      .mockReturnValueOnce(mdnsMock.sock as unknown as dgram.Socket);
+
+    const err = Object.assign(new Error("Host unreachable"), { code: "EHOSTUNREACH" });
+    let shouldFail = true;
+    mdnsMock.setSendImpl((_b, _o, _l, _p, _a, cb) => cb?.(shouldFail ? err : null));
+
+    const discovery = createConnectDiscovery({
+      getSelfInfo: () => null,
+      onDevicesChanged: vi.fn(),
+    });
+
+    const p = discovery.start(false);
+    broadcastMock.triggerBind();
+    mdnsMock.triggerBind();
+    await p;
+
+    discovery.browse();
+    discovery.browse();
+    expect(loggerMocks.warn.mock.calls.length).toBe(1);
+
+    shouldFail = false;
+    discovery.browse();
+    shouldFail = true;
+    discovery.browse();
+    expect(loggerMocks.warn.mock.calls.length).toBe(2);
+    discovery.stop();
   });
 });
