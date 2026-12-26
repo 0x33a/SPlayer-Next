@@ -134,15 +134,11 @@ const enableService = async (): Promise<void> => {
         :class="connect.isRemote ? undefined : cover ? 'text-cover/50' : 'text-on-surface-variant'"
         :title="t('connect.title')"
       >
-        <template #icon>
-          <span class="relative inline-flex">
-            <IconLucideSpeaker />
-            <span
-              v-if="isControlledByOther"
-              class="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-green-500"
-            />
-          </span>
-        </template>
+        <template #icon><IconLucideSpeaker /></template>
+        <span
+          v-if="isControlledByOther"
+          class="pointer-events-none absolute top-1.5 right-1.5 size-2 rounded-full bg-green-500"
+        />
       </SButton>
     </template>
 
