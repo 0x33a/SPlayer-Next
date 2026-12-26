@@ -21,7 +21,7 @@ const connect = useConnectStore();
     </span>
     <button
       type="button"
-      class="ml-1 rounded px-2 py-0.5 text-xs bg-white/18 hover:bg-white/28 text-inherit border-0 cursor-pointer transition-colors"
+      class="ml-1 appearance-none outline-none rounded-md px-2 py-0.5 text-xs bg-white/18 hover:bg-white/28 text-inherit border-0 cursor-pointer transition-colors"
       @click="connect.disconnect()"
     >
       {{ t("connect.disconnect") }}

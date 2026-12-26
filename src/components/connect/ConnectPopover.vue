@@ -2,12 +2,14 @@
 import type { ConnectDiscoveredDevice } from "@shared/types/connect";
 import { useConnectStore } from "@/stores/connect";
 import { useStatusStore } from "@/stores/status";
+import { useSettingsDialog } from "@/settings/useSettingsDialog";
 import IconLucideSpeaker from "~icons/lucide/speaker";
 import IconLucideLaptop from "~icons/lucide/laptop";
 import IconLucideSmartphone from "~icons/lucide/smartphone";
 import IconLucideRefreshCw from "~icons/lucide/refresh-cw";
 import IconLucideQrCode from "~icons/lucide/qr-code";
 import IconLucideUnplug from "~icons/lucide/unplug";
+import IconLucideSettings from "~icons/lucide/settings";
 
 withDefaults(
   defineProps<{
@@ -20,8 +22,10 @@ withDefaults(
 const { t } = useI18n();
 const connect = useConnectStore();
 const status = useStatusStore();
+const settingsDialog = useSettingsDialog();
 const open = ref(false);
 const refreshing = ref(false);
+const enabling = ref(false);
 
 const buttonType = computed<"default" | "cover" | "primary">(() =>
   connect.isRemote ? "primary" : "default",
@@ -73,6 +77,24 @@ const openPairDialog = (): void => {
   open.value = false;
   connect.pairCodeOpen = true;
 };
+
+/** 跳转到 Connect 设置项 */
+const openConnectSettings = (): void => {
+  open.value = false;
+  settingsDialog.show("services", "connectEnabled");
+};
+
+/** 一键启用本机服务并刷新发现 */
+const enableService = async (): Promise<void> => {
+  if (enabling.value) return;
+  enabling.value = true;
+  try {
+    const ok = await connect.enableService();
+    if (ok) await refresh();
+  } finally {
+    enabling.value = false;
+  }
+};
 </script>
 
 <template>
@@ -117,6 +139,15 @@ const openPairDialog = (): void => {
             variant="ghost"
             circle
             size="small"
+            :title="t('connect.openSettings')"
+            @click="openConnectSettings"
+          >
+            <template #icon><IconLucideSettings /></template>
+          </SButton>
+          <SButton
+            variant="ghost"
+            circle
+            size="small"
             :loading="refreshing"
             :title="t('connect.refresh')"
             @click="refresh"
@@ -124,6 +155,26 @@ const openPairDialog = (): void => {
             <template #icon><IconLucideRefreshCw /></template>
           </SButton>
         </div>
+      </div>
+
+      <!-- 本机服务未启用提示条 -->
+      <div
+        v-if="!connect.serverStatus.listening"
+        class="flex items-center gap-2.5 bg-on-surface/4 px-3.5 py-2.5 border-b border-b-solid border-b-on-surface/8"
+      >
+        <span class="min-w-0 flex-1 text-xs leading-snug text-on-surface-variant">
+          {{ t("connect.popoverServiceOff") }}
+        </span>
+        <SButton
+          type="primary"
+          variant="secondary"
+          size="small"
+          class="shrink-0"
+          :loading="enabling"
+          @click="enableService"
+        >
+          {{ t("connect.enableNow") }}
+        </SButton>
       </div>
 
       <!-- 当前已连接设备 -->
@@ -165,7 +216,7 @@ const openPairDialog = (): void => {
         >
           <button
             type="button"
-            class="flex items-center gap-2.5 text-left bg-transparent border-0 p-0 cursor-pointer text-inherit"
+            class="flex w-full items-center gap-2.5 text-left bg-transparent border-0 p-0 appearance-none outline-none cursor-pointer text-inherit"
             @click="onDeviceClick(device)"
           >
             <IconLucideSmartphone

@@ -21,6 +21,7 @@ import {
 } from "@/services/connect/remoteSession";
 import { useStatusStore } from "@/stores/status";
 import { useMediaStore } from "@/stores/media";
+import { useSettingsStore } from "@/stores/settings";
 import { queueEntries } from "@/stores/queue";
 import { toast } from "@/composables/useToast";
 import i18n from "@/i18n";
@@ -381,6 +382,30 @@ export const useConnectStore = defineStore("connect", () => {
     remoteQueueTotal.value = 0;
   };
 
+  /**
+   * 启用本机 SPlayer Connect 服务并等待端口监听完成
+   * @returns 服务是否成功启动并监听
+   */
+  const enableService = async (): Promise<boolean> => {
+    const settings = useSettingsStore();
+    const saved = await settings.setSystem("connect.enabled", true);
+    if (!saved) return false;
+    const status = await window.api.connect.restart();
+    serverStatus.value = status;
+    if (status.listening) {
+      toast.success(i18n.global.t("connect.enabledSuccess"));
+      return true;
+    }
+    if (status.error?.code === "EADDRINUSE") {
+      toast.error(
+        i18n.global.t("settings.connect.portInUse", { port: settings.system.connect.port }),
+      );
+    } else {
+      toast.error(status.error?.message || i18n.global.t("connect.enableFailed"));
+    }
+    return false;
+  };
+
   /** 向当前远端设备发送指令 */
   const sendCommand = (command: ConnectCommandPayload) => window.api.connect.sendCommand(command);
 
@@ -403,6 +428,7 @@ export const useConnectStore = defineStore("connect", () => {
     init,
     dispose,
     refreshDiscovery,
+    enableService,
     revokeDevice,
     generatePairCode,
     cancelPairCode,

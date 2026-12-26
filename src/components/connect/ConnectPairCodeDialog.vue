@@ -3,21 +3,36 @@ import { renderSVG } from "uqr";
 import { useConnectStore } from "@/stores/connect";
 import { useCopyText } from "@/composables/useCopyText";
 import { toast } from "@/composables/useToast";
+import { useSettingsDialog } from "@/settings/useSettingsDialog";
 import IconLucideCopy from "~icons/lucide/copy";
 import IconLucideRefreshCw from "~icons/lucide/refresh-cw";
 
 const { t } = useI18n();
 const { copy } = useCopyText();
 const connect = useConnectStore();
+const settingsDialog = useSettingsDialog();
 
-const activeTab = ref<"show" | "enter">("show");
+const activeTab = ref<string>("show");
 const inputHost = ref("");
 const inputPort = ref("14560");
 const inputCode = ref("");
 const inputUri = ref("");
 const submitting = ref(false);
+const enabling = ref(false);
 const remainingSec = ref(0);
 let tickTimer: number | null = null;
+
+/** 配对弹窗分段标签项 */
+const tabs = computed(() => [
+  { key: "show", label: t("connect.pair.tabShow") },
+  { key: "enter", label: t("connect.pair.tabEnter") },
+]);
+
+/** 仅保留最多 6 位数字配对码 */
+watch(inputCode, (value) => {
+  const digits = value.replace(/\D/g, "").slice(0, 6);
+  if (digits !== value) inputCode.value = digits;
+});
 
 /** 二维码 SVG Data URL */
 const qrDataUrl = computed(() => {
@@ -47,6 +62,24 @@ const regenerate = async (): Promise<void> => {
   }
   await connect.generatePairCode();
   syncCountdown();
+};
+
+/** 一键启用本机服务并立即生成配对码 */
+const enableAndGenerate = async (): Promise<void> => {
+  if (enabling.value) return;
+  enabling.value = true;
+  try {
+    const ok = await connect.enableService();
+    if (ok) await regenerate();
+  } finally {
+    enabling.value = false;
+  }
+};
+
+/** 关闭配对弹窗并跳转到 Connect 设置项 */
+const openConnectSettings = (): void => {
+  connect.pairCodeOpen = false;
+  settingsDialog.show("services", "connectEnabled");
 };
 
 /** 解析 splayer-connect://pair?... 粘贴内容 */
@@ -129,113 +162,81 @@ onBeforeUnmount(() => {
 <template>
   <SDialog v-model:open="connect.pairCodeOpen" :title="t('connect.pair.dialogTitle')" width="420px">
     <div class="flex flex-col gap-4">
-      <div class="flex rounded-lg bg-on-surface/6 p-1 gap-1">
-        <button
-          type="button"
-          class="flex-1 rounded-md py-1.5 text-sm font-medium transition-colors"
-          :class="
-            activeTab === 'show'
-              ? 'bg-surface-panel text-on-surface shadow-sm'
-              : 'text-on-surface-variant hover:text-on-surface'
-          "
-          @click="activeTab = 'show'"
-        >
-          {{ t("connect.pair.tabShow") }}
-        </button>
-        <button
-          type="button"
-          class="flex-1 rounded-md py-1.5 text-sm font-medium transition-colors"
-          :class="
-            activeTab === 'enter'
-              ? 'bg-surface-panel text-on-surface shadow-sm'
-              : 'text-on-surface-variant hover:text-on-surface'
-          "
-          @click="activeTab = 'enter'"
-        >
-          {{ t("connect.pair.tabEnter") }}
-        </button>
-      </div>
+      <STabs v-model="activeTab" :tabs="tabs" type="segment" />
 
       <!-- 展示本机配对码与二维码 -->
       <div v-if="activeTab === 'show'" class="flex flex-col items-center gap-3">
-        <template v-if="connect.pairCodeInfo && remainingSec > 0">
-          <div class="rounded-xl bg-white p-2.5 shadow-sm">
-            <img :src="qrDataUrl" alt="Connect QR" class="block size-44" />
+        <div
+          v-if="!connect.serverStatus.listening"
+          class="flex w-full flex-col items-center gap-3 rounded-xl bg-on-surface/4 border border-solid border-outline-variant/15 px-5 py-6 text-center"
+        >
+          <div class="text-sm font-medium text-on-surface">
+            {{ t("connect.serviceOffTitle") }}
           </div>
-          <div class="flex items-center gap-2">
-            <span class="text-2xl font-bold tracking-[0.28em] tabular-nums">
-              {{ connect.pairCodeInfo.code }}
-            </span>
-            <SButton variant="ghost" circle size="small" @click="copy(connect.pairCodeInfo.code)">
-              <template #icon><IconLucideCopy /></template>
+          <p class="m-0 text-xs leading-relaxed text-on-surface-variant">
+            {{ t("connect.serviceOffDesc") }}
+          </p>
+          <div class="flex w-full gap-2 pt-1">
+            <SButton class="flex-1" variant="secondary" @click="openConnectSettings">
+              {{ t("connect.openSettings") }}
+            </SButton>
+            <SButton class="flex-1" type="primary" :loading="enabling" @click="enableAndGenerate">
+              {{ t("connect.enableAndGenerate") }}
             </SButton>
           </div>
-          <div class="text-xs text-on-surface-variant tabular-nums">
-            {{ connect.pairCodeInfo.host }}:{{ connect.pairCodeInfo.port }} ·
-            {{ t("connect.pair.expiresIn", { seconds: remainingSec }) }}
-          </div>
-        </template>
-        <div v-else class="py-8 text-center text-sm text-on-surface-variant">
-          {{
-            connect.serverStatus.listening
-              ? t("connect.pair.expired")
-              : t("settings.connect.stopped")
-          }}
         </div>
-        <SButton
-          type="primary"
-          variant="secondary"
-          size="small"
-          :disabled="!connect.serverStatus.listening"
-          @click="regenerate"
-        >
-          <template #icon><IconLucideRefreshCw /></template>
-          {{ t("connect.pair.regenerate") }}
-        </SButton>
+        <template v-else>
+          <template v-if="connect.pairCodeInfo && remainingSec > 0">
+            <div class="rounded-xl bg-white p-2.5 shadow-sm">
+              <img :src="qrDataUrl" alt="Connect QR" class="block size-44" />
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-2xl font-bold tracking-[0.28em] tabular-nums">
+                {{ connect.pairCodeInfo.code }}
+              </span>
+              <SButton variant="ghost" circle size="small" @click="copy(connect.pairCodeInfo.code)">
+                <template #icon><IconLucideCopy /></template>
+              </SButton>
+            </div>
+            <div class="text-xs text-on-surface-variant tabular-nums">
+              {{ connect.pairCodeInfo.host }}:{{ connect.pairCodeInfo.port }} ·
+              {{ t("connect.pair.expiresIn", { seconds: remainingSec }) }}
+            </div>
+          </template>
+          <div
+            v-else
+            class="w-full rounded-xl bg-on-surface/4 border border-solid border-outline-variant/15 py-8 text-center text-sm text-on-surface-variant"
+          >
+            {{ t("connect.pair.expired") }}
+          </div>
+          <SButton type="primary" variant="secondary" size="small" @click="regenerate">
+            <template #icon><IconLucideRefreshCw /></template>
+            {{ t("connect.pair.regenerate") }}
+          </SButton>
+        </template>
       </div>
 
       <!-- 输入对方配对码 -->
       <div v-else class="flex flex-col gap-3">
-        <label class="flex flex-col gap-1 text-xs text-on-surface-variant">
-          <span>{{ t("connect.pair.uriLabel") }}</span>
-          <input
+        <SFormItem :label="t('connect.pair.uriLabel')">
+          <SInput
             v-model="inputUri"
-            type="text"
-            class="rounded-lg border border-solid border-outline-variant/25 bg-on-surface/5 px-3 py-2 text-sm text-on-surface outline-none focus:border-primary"
+            clearable
             placeholder="splayer-connect://pair?..."
             @blur="applyPairUri"
           />
-        </label>
-        <div class="flex gap-2">
-          <label class="flex flex-1 flex-col gap-1 text-xs text-on-surface-variant">
-            <span>{{ t("connect.pair.hostLabel") }}</span>
-            <input
-              v-model="inputHost"
-              type="text"
-              class="rounded-lg border border-solid border-outline-variant/25 bg-on-surface/5 px-3 py-2 text-sm text-on-surface outline-none focus:border-primary tabular-nums"
-              placeholder="192.168.1.x"
-            />
-          </label>
-          <label class="flex w-24 flex-col gap-1 text-xs text-on-surface-variant">
-            <span>{{ t("connect.pair.portLabel") }}</span>
-            <input
-              v-model="inputPort"
-              type="text"
-              class="rounded-lg border border-solid border-outline-variant/25 bg-on-surface/5 px-3 py-2 text-sm text-on-surface outline-none focus:border-primary tabular-nums"
-              placeholder="14560"
-            />
-          </label>
+        </SFormItem>
+        <div class="flex gap-2.5">
+          <SFormItem class="flex-1 min-w-0" :label="t('connect.pair.hostLabel')">
+            <SInput v-model="inputHost" placeholder="192.168.1.x" />
+          </SFormItem>
+          <SFormItem class="w-28 shrink-0" :label="t('connect.pair.portLabel')">
+            <SInput v-model="inputPort" placeholder="14560" />
+          </SFormItem>
         </div>
-        <label class="flex flex-col gap-1 text-xs text-on-surface-variant">
-          <span>{{ t("connect.pair.codeLabel") }}</span>
-          <input
-            v-model="inputCode"
-            type="text"
-            maxlength="6"
-            class="rounded-lg border border-solid border-outline-variant/25 bg-on-surface/5 px-3 py-2 text-center text-lg font-semibold tracking-[0.25em] text-on-surface outline-none focus:border-primary tabular-nums"
-            placeholder="000000"
-          />
-        </label>
+        <SFormItem :label="t('connect.pair.codeLabel')">
+          <SInput v-model="inputCode" clearable placeholder="000000" />
+        </SFormItem>
         <SButton type="primary" :loading="submitting" @click="submitCode">
           {{ t("connect.pair.confirm") }}
         </SButton>
