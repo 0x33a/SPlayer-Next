@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { renderSVG } from "uqr";
+import { parseConnectHost } from "@shared/utils/connectHost";
 import { useConnectStore } from "@/stores/connect";
 import { useCopyText } from "@/composables/useCopyText";
 import { toast } from "@/composables/useToast";
@@ -115,11 +116,28 @@ const applyPairUri = (): void => {
   }
 };
 
+/** 规范化主机地址输入，自动剥离协议前缀并同步内嵌端口 */
+const normalizeHostInput = (): void => {
+  const raw = inputHost.value.trim();
+  if (!raw) return;
+  const parsed = parseConnectHost(raw);
+  if (!parsed) return;
+  inputHost.value = parsed.host;
+  if (parsed.port !== undefined) inputPort.value = String(parsed.port);
+};
+
 /** 提交配对码完成配对 */
 const submitCode = async (): Promise<void> => {
-  const host = inputHost.value.trim();
-  const port = Number(inputPort.value);
+  const parsedHost = parseConnectHost(inputHost.value);
+  if (!parsedHost) {
+    toast.warning(t("connect.pair.invalidInput"));
+    return;
+  }
+  const host = parsedHost.host;
+  const port = parsedHost.port ?? Number(inputPort.value);
   const code = inputCode.value.trim();
+  inputHost.value = host;
+  if (parsedHost.port !== undefined) inputPort.value = String(parsedHost.port);
   if (!host || !Number.isInteger(port) || port < 1 || port > 65535 || !/^\d{6}$/.test(code)) {
     toast.warning(t("connect.pair.invalidInput"));
     return;
@@ -142,7 +160,7 @@ const submitCode = async (): Promise<void> => {
       toast.error(t("connect.pair.failed"));
     }
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : t("connect.pair.failed"));
+    toast.error(connect.formatConnectError(error, t("connect.pair.failed")));
   } finally {
     submitting.value = false;
   }
@@ -172,7 +190,7 @@ const submitTargetCode = async (): Promise<void> => {
       toast.error(t("connect.pair.failed"));
     }
   } catch (error) {
-    toast.error(error instanceof Error ? error.message : t("connect.pair.failed"));
+    toast.error(connect.formatConnectError(error, t("connect.pair.failed")));
   } finally {
     submitting.value = false;
   }
@@ -338,7 +356,7 @@ onBeforeUnmount(() => {
         </SFormItem>
         <div class="flex gap-2.5">
           <SFormItem class="flex-1 min-w-0" :label="t('connect.pair.hostLabel')">
-            <SInput v-model="inputHost" placeholder="192.168.1.x" />
+            <SInput v-model="inputHost" placeholder="192.168.1.x" @blur="normalizeHostInput" />
           </SFormItem>
           <SFormItem class="w-28 shrink-0" :label="t('connect.pair.portLabel')">
             <SInput v-model="inputPort" placeholder="14560" />

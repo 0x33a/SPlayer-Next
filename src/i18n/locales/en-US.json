@@ -2741,6 +2741,14 @@
       "failed": "Target device failed to resolve or play track",
       "skipped": "Skipped \"{title}\": {reason}",
       "notice": "Cannot play \"{title}\": {reason}"
+    },
+    "errors": {
+      "timeout": "Connection to {target} timed out. Check that the device is online on the same LAN",
+      "refused": "Connection refused by {target}. Check that SPlayer Connect is enabled and the port is correct",
+      "unreachable": "Cannot reach local device {target} ({detail}). Check network connectivity and Local Network permission",
+      "notFound": "Cannot resolve host {target}. Check the host address",
+      "invalidHost": "Invalid host address: {target}",
+      "network": "Failed to connect to {target} ({detail})"
     }
   }
 }

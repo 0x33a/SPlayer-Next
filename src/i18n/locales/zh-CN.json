@@ -2741,6 +2741,14 @@
       "failed": "目标设备解析或播放失败",
       "skipped": "已跳过「{title}」：{reason}",
       "notice": "无法播放「{title}」：{reason}"
+    },
+    "errors": {
+      "timeout": "连接 {target} 超时，请确认对方设备在线且处于同一局域网",
+      "refused": "无法连接到 {target}，请确认对方已启用 SPlayer Connect 且端口正确",
+      "unreachable": "无法访问局域网设备 {target}（{detail}），请检查网络连接与系统「本地网络」权限",
+      "notFound": "无法解析主机地址 {target}，请检查输入是否正确",
+      "invalidHost": "主机地址无效：{target}",
+      "network": "无法连接到 {target}（{detail}）"
     }
   }
 }
